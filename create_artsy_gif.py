@@ -1,10 +1,10 @@
 import argparse
 import math
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 
-# Built-in presets for Julia sets, Mandelbrot locations, and Math shaders
+# Built-in presets for Julia sets, Mandelbrot locations, Math shaders, and Harmonic curves
 JULIA_PRESETS = {
     "spiral": (-0.7, 0.27015),
     "dragon": (-0.8, 0.156),
@@ -28,6 +28,15 @@ MATH_PRESETS = {
     "spiral": ("sin(theta * 5 + r * 10 - t)", "cos(theta * 5 - t)", "sin(r * 5)"),
     "plasma": ("sin(x * 6 + t)", "sin(y * 6 + t)", "sin((x + y) * 6 + t)"),
     "vortex": ("cos(theta * 3 + sin(r * 8 - t))", "sin(theta * 3 - t)", "cos(r * 10 + t)"),
+}
+
+HARMONIC_PRESETS = {
+    # (mode, freq_x, freq_y, outer_r, inner_r, pen_offset, cycles)
+    "lissajous-knot": ("lissajous", 3.0, 4.0, 1.0, 0.35, 0.75, 1),
+    "lissajous-crown": ("lissajous", 5.0, 6.0, 1.0, 0.35, 0.75, 1),
+    "spiro-flower": ("hypotrochoid", 3.0, 4.0, 1.0, 0.35, 0.85, 7),
+    "spiro-star": ("hypotrochoid", 3.0, 4.0, 1.0, 0.28, 0.90, 7),
+    "spiro-lace": ("epitrochoid", 3.0, 4.0, 1.0, 0.22, 0.65, 11),
 }
 
 
@@ -267,6 +276,151 @@ def run_julia_effect(args):
     save_gif(frames, args.output, args.fps)
 
 
+def _parse_hex_color(hex_str):
+    """Convert '#RRGGBB' hex string into an (R, G, B) integer tuple."""
+    clean = hex_str.lstrip("#")
+    if len(clean) == 3:
+        clean = "".join(ch * 2 for ch in clean)
+    return tuple(int(clean[i : i + 2], 16) for i in (0, 2, 4))
+
+
+def _harmonic_segment_color(idx, total_segments, frame_progress, palette, base_rgb):
+    """Compute per-segment RGB color along a harmonic trail."""
+    t = idx / max(1, total_segments - 1)
+    if palette == "solid":
+        return base_rgb
+    elif palette == "rainbow":
+        hue = (t + frame_progress) % 1.0
+        r = int((0.5 + 0.5 * math.sin(2 * math.pi * hue)) * 255)
+        g = int((0.5 + 0.5 * math.sin(2 * math.pi * hue + 2.094)) * 255)
+        b = int((0.5 + 0.5 * math.sin(2 * math.pi * hue + 4.188)) * 255)
+        return (r, g, b)
+    elif palette == "neon":
+        phase = t * math.pi + frame_progress * 2 * math.pi
+        r = int((0.5 + 0.5 * math.sin(phase)) * 255)
+        g = int((0.2 + 0.8 * math.cos(phase * 0.5) ** 2) * 255)
+        b = int((0.6 + 0.4 * math.cos(phase)) * 255)
+        return (r, g, b)
+    else:  # fire
+        r = int(min(255, t * 510))
+        g = int(max(0, min(255, (t - 0.35) * 420)))
+        b = int(max(0, min(255, (t - 0.75) * 600)))
+        return (r, g, b)
+
+
+def run_harmonic_effect(args):
+    """Generate animated Lissajous harmonic curves and Spirograph (trochoid) loops."""
+    num_frames = max(1, int(args.fps * args.duration))
+    frames = []
+
+    p_mode, p_fx, p_fy, p_R, p_r, p_d, p_cycles = HARMONIC_PRESETS[args.preset]
+    mode = args.mode if args.mode is not None else p_mode
+    freq_x = args.freq_x if args.freq_x is not None else p_fx
+    freq_y = args.freq_y if args.freq_y is not None else p_fy
+    R = args.outer_radius if args.outer_radius is not None else p_R
+    r = args.inner_radius if args.inner_radius is not None else p_r
+    d = args.pen_offset if args.pen_offset is not None else p_d
+    cycles = args.cycles if args.cycles is not None else p_cycles
+
+    base_rgb = _parse_hex_color(args.color)
+    bg_rgb = _parse_hex_color(args.bg_color)
+
+    # Compute normalization scale so curves fit neatly inside the canvas with padding
+    margin = 0.86
+    half_w = (args.width / 2.0) * margin
+    half_h = (args.height / 2.0) * margin
+    cx0 = args.width / 2.0
+    cy0 = args.height / 2.0
+
+    if mode == "hypotrochoid":
+        max_extent = max(1e-6, abs(R - r) + abs(d))
+    elif mode == "epitrochoid":
+        max_extent = max(1e-6, abs(R + r) + abs(d))
+    else:  # lissajous
+        max_extent = 1.0
+
+    # Sample parameter theta across the full closed curve
+    samples = max(400, args.samples)
+    theta = np.linspace(0, 2 * np.pi * cycles, samples)
+
+    for i in range(num_frames):
+        progress = i / num_frames
+        phase_shift = progress * 2 * np.pi * args.phase_speed
+
+        if mode == "lissajous":
+            x_norm = np.sin(freq_x * theta + phase_shift)
+            y_norm = np.sin(freq_y * theta)
+        elif mode == "hypotrochoid":
+            diff = R - r
+            ratio = diff / max(1e-6, r)
+            x_raw = diff * np.cos(theta) + d * np.cos(ratio * theta + phase_shift)
+            y_raw = diff * np.sin(theta) - d * np.sin(ratio * theta + phase_shift)
+            x_norm = x_raw / max_extent
+            y_norm = y_raw / max_extent
+        else:  # epitrochoid
+            total = R + r
+            ratio = total / max(1e-6, r)
+            x_raw = total * np.cos(theta) - d * np.cos(ratio * theta + phase_shift)
+            y_raw = total * np.sin(theta) - d * np.sin(ratio * theta + phase_shift)
+            x_norm = x_raw / max_extent
+            y_norm = y_raw / max_extent
+
+        # Apply optional global rotation over the animation
+        if args.rotate:
+            rot = progress * 2 * np.pi
+            cos_r, sin_r = math.cos(rot), math.sin(rot)
+            x_rot = x_norm * cos_r - y_norm * sin_r
+            y_rot = x_norm * sin_r + y_norm * cos_r
+            x_norm, y_norm = x_rot, y_rot
+
+        px = cx0 + x_norm * half_w
+        py = cy0 + y_norm * half_h
+
+        # Slice visible trail window if trail_length < 1.0
+        trail_count = max(2, int(samples * np.clip(args.trail_length, 0.05, 1.0)))
+        if args.trail_length < 1.0:
+            head = int(progress * samples)
+            indices = (np.arange(head - trail_count, head)) % samples
+            px_vis = px[indices]
+            py_vis = py[indices]
+        else:
+            px_vis = px
+            py_vis = py
+
+        canvas = Image.new("RGB", (args.width, args.height), color=bg_rgb)
+        stroke_layer = Image.new("RGB", (args.width, args.height), color=(0, 0, 0))
+        draw = ImageDraw.Draw(stroke_layer)
+
+        num_segs = len(px_vis) - 1
+        for s in range(num_segs):
+            fade = ((s + 1) / num_segs) ** 1.4 if args.trail_length < 1.0 else 1.0
+            seg_rgb = _harmonic_segment_color(s, num_segs, progress, args.palette, base_rgb)
+            faded_rgb = tuple(int(c * fade) for c in seg_rgb)
+            draw.line(
+                [(px_vis[s], py_vis[s]), (px_vis[s + 1], py_vis[s + 1])],
+                fill=faded_rgb,
+                width=args.line_width,
+            )
+
+        if args.glow > 0:
+            glow_layer = stroke_layer.filter(ImageFilter.GaussianBlur(radius=args.glow))
+            # Screen/additive blend for neon oscilloscope glow
+            arr_bg = np.asarray(canvas, dtype=np.uint16)
+            arr_stroke = np.asarray(stroke_layer, dtype=np.uint16)
+            arr_glow = np.asarray(glow_layer, dtype=np.uint16)
+            combined = np.clip(arr_bg + arr_stroke + arr_glow, 0, 255).astype(np.uint8)
+            canvas = Image.fromarray(combined, mode="RGB")
+        else:
+            arr_bg = np.asarray(canvas, dtype=np.uint16)
+            arr_stroke = np.asarray(stroke_layer, dtype=np.uint16)
+            combined = np.clip(arr_bg + arr_stroke, 0, 255).astype(np.uint8)
+            canvas = Image.fromarray(combined, mode="RGB")
+
+        frames.append(canvas)
+
+    save_gif(frames, args.output, args.fps)
+
+
 def build_parser():
     # Shared global options inherited by every effect subcommand
     shared_parser = argparse.ArgumentParser(add_help=False)
@@ -325,6 +479,39 @@ def build_parser():
     julia_parser.add_argument("--center-x", type=float, default=0.0, help="Horizontal view center (default: 0.0)")
     julia_parser.add_argument("--center-y", type=float, default=0.0, help="Vertical view center (default: 0.0)")
     julia_parser.set_defaults(func=run_julia_effect)
+
+    # Subcommand 5: harmonic (Lissajous curves & Spirographs)
+    harmonic_parser = subparsers.add_parser(
+        "harmonic", parents=[shared_parser], help="Generate animated Lissajous harmonic curves and Spirographs"
+    )
+    harmonic_parser.add_argument(
+        "--preset",
+        choices=list(HARMONIC_PRESETS.keys()),
+        default="spiro-flower",
+        help="Named curve preset (default: spiro-flower)",
+    )
+    harmonic_parser.add_argument(
+        "--mode",
+        choices=["lissajous", "hypotrochoid", "epitrochoid"],
+        default=None,
+        help="Curve type: lissajous, hypotrochoid (inside spirograph), or epitrochoid (outside spirograph)",
+    )
+    harmonic_parser.add_argument("--freq-x", type=float, default=None, help="Horizontal frequency for Lissajous mode")
+    harmonic_parser.add_argument("--freq-y", type=float, default=None, help="Vertical frequency for Lissajous mode")
+    harmonic_parser.add_argument("--outer-radius", type=float, default=None, help="Fixed outer ring radius R for spirographs")
+    harmonic_parser.add_argument("--inner-radius", type=float, default=None, help="Rolling gear radius r for spirographs")
+    harmonic_parser.add_argument("--pen-offset", type=float, default=None, help="Pen distance d from rolling gear center")
+    harmonic_parser.add_argument("--cycles", type=int, default=None, help="Number of 2*pi revolutions to close the curve")
+    harmonic_parser.add_argument("--phase-speed", type=float, default=1.0, help="Phase shift cycles over the GIF duration (default: 1.0)")
+    harmonic_parser.add_argument("--trail-length", type=float, default=1.0, help="Fraction of curve visible (0.05 to 1.0; <1 creates a comet tail, default: 1.0)")
+    harmonic_parser.add_argument("--line-width", type=int, default=2, help="Stroke thickness in pixels (default: 2)")
+    harmonic_parser.add_argument("--glow", type=float, default=3.0, help="Neon blur glow radius; 0 to disable (default: 3.0)")
+    harmonic_parser.add_argument("--palette", choices=["neon", "rainbow", "fire", "solid"], default="neon", help="Stroke color palette (default: neon)")
+    harmonic_parser.add_argument("--color", type=str, default="#00FFCC", help="Hex stroke color when --palette solid is used (default: #00FFCC)")
+    harmonic_parser.add_argument("--bg-color", type=str, default="#0B0C1A", help="Background hex color (default: #0B0C1A)")
+    harmonic_parser.add_argument("--rotate", action="store_true", help="Rotate the entire curve 360 degrees over the duration")
+    harmonic_parser.add_argument("--samples", type=int, default=900, help="Number of line segments sampled per frame (default: 900)")
+    harmonic_parser.set_defaults(func=run_harmonic_effect)
 
     return main_parser
 
