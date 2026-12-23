@@ -42,7 +42,24 @@ HARMONIC_PRESETS = {
 }
 
 SHAPE_CHOICES = ["circle", "square", "triangle", "diamond", "pentagon", "hexagon", "star"]
-SHAPE_BG_CHOICES = ["solid", "gradient", "starfield", "grid", "ripples", "stripes", "checkerboard", "plasma"]
+SHAPE_BG_CHOICES = [
+    "solid",
+    "gradient",
+    "starfield",
+    "grid",
+    "ripples",
+    "stripes",
+    "checkerboard",
+    "plasma",
+    "vortex",
+    "tunnel",
+    "sunburst",
+    "waves",
+    "polka",
+    "matrix",
+    "aurora",
+    "interference",
+]
 
 
 def save_gif(frames, output_filename, fps):
@@ -138,7 +155,7 @@ def _star_points(cx, cy, outer_radius, inner_radius, points_count=5, rotation_de
 
 
 def _render_shape_background(width, height, progress, bg_effect, bg_rgb, bg_rgb2, star_coords):
-    """Render vectorized animated backgrounds for the shape subcommand."""
+    """Render fast vectorized animated backgrounds for the shape subcommand."""
     if bg_effect == "solid":
         return Image.new("RGB", (width, height), color=tuple(bg_rgb.astype(int)))
 
@@ -186,6 +203,69 @@ def _render_shape_background(width, height, progress, bg_effect, bg_rgb, bg_rgb2
         checker = ((cx + cy) % 2) == 0
         arr = np.where(checker[:, :, None], bg_rgb2, bg_rgb)
         return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+
+    if bg_effect == "vortex":
+        r = np.sqrt(gx**2 + gy**2)
+        theta = np.arctan2(gy, gx)
+        swirl = 0.5 + 0.5 * np.sin(theta * 5.0 + r * 12.0 - phase * 2.0)
+        arr = bg_rgb * (1.0 - swirl[:, :, None]) + bg_rgb2 * swirl[:, :, None]
+        return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
+
+    if bg_effect == "tunnel":
+        r = np.sqrt(gx**2 + gy**2) + 0.08
+        theta = np.arctan2(gy, gx)
+        inv_r = (1.2 / r) + progress * 4.0
+        wall = ((np.floor(inv_r) + np.floor((theta / np.pi) * 6.0)) % 2) == 0
+        depth_fade = np.clip(r * 1.15, 0.15, 1.0)[:, :, None]
+        base = np.where(wall[:, :, None], bg_rgb2, bg_rgb)
+        arr = base * depth_fade
+        return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
+
+    if bg_effect == "sunburst":
+        theta = np.arctan2(gy, gx)
+        rays = np.sin(theta * 12.0 + phase) > 0
+        arr = np.where(rays[:, :, None], bg_rgb2, bg_rgb)
+        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+
+    if bg_effect == "waves":
+        wave_y = 0.25 * np.sin(gx * 5.0 + phase * 2.0) + 0.12 * np.cos(gx * 11.0 - phase)
+        dist = np.abs(((gy - wave_y + 1.0) % 0.4) - 0.2)
+        band = dist < 0.06
+        arr = np.where(band[:, :, None], bg_rgb2, bg_rgb)
+        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+
+    if bg_effect == "polka":
+        cell_x = ((gx + progress * 0.4) * 4.0) % 1.0 - 0.5
+        cell_y = ((gy - progress * 0.4) * 4.0) % 1.0 - 0.5
+        dot_r = np.sqrt(cell_x**2 + cell_y**2)
+        pulse = 0.26 + 0.08 * math.sin(phase)
+        dot_mask = dot_r < pulse
+        arr = np.where(dot_mask[:, :, None], bg_rgb2, bg_rgb)
+        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+
+    if bg_effect == "matrix":
+        col_id = np.floor((gx + 1.0) * 18.0)
+        col_speed = 1.0 + ((col_id * 7.0) % 3.0)
+        col_offset = (col_id * 0.37) % 1.0
+        stream = ((gy + 1.0) * 0.5 - progress * col_speed + col_offset) % 1.0
+        streak = (stream ** 3) * (((np.floor((gy + 1.0) * 24.0) + col_id) % 2) * 0.5 + 0.5)
+        arr = bg_rgb * (1.0 - streak[:, :, None]) + bg_rgb2 * streak[:, :, None]
+        return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
+
+    if bg_effect == "aurora":
+        curtain = np.sin(gx * 3.5 + phase) * 0.45 + np.cos(gx * 7.0 - phase * 2.0) * 0.2
+        glow = np.exp(-((gy - curtain) ** 2) * 6.5)
+        arr = bg_rgb * (1.0 - glow[:, :, None]) + bg_rgb2 * glow[:, :, None]
+        return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
+
+    if bg_effect == "interference":
+        s1_x, s1_y = 0.45 * math.cos(phase), 0.45 * math.sin(phase)
+        s2_x, s2_y = -0.45 * math.cos(phase), -0.45 * math.sin(phase)
+        d1 = np.sqrt((gx - s1_x) ** 2 + (gy - s1_y) ** 2)
+        d2 = np.sqrt((gx - s2_x) ** 2 + (gy - s2_y) ** 2)
+        mix = 0.5 + 0.25 * (np.sin(d1 * 22.0 - phase * 2.0) + np.sin(d2 * 22.0 - phase * 2.0))
+        arr = bg_rgb * (1.0 - mix[:, :, None]) + bg_rgb2 * mix[:, :, None]
+        return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
 
     # plasma
     v = (
