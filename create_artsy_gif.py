@@ -120,8 +120,8 @@ def run_shape_effect(args):
     save_gif(frames, args.output, args.fps)
 
 
-def _colorize_mandelbrot(escape_count, max_iter, palette, phase):
-    """Map Mandelbrot escape iterations to RGB colors with smooth palette cycling."""
+def _colorize_fractal(escape_count, max_iter, palette, phase):
+    """Map escape iterations to RGB colors with smooth palette cycling."""
     inside = escape_count >= max_iter
     norm = (escape_count / max_iter) + phase
 
@@ -144,8 +144,26 @@ def _colorize_mandelbrot(escape_count, max_iter, palette, phase):
         r = g = b = t * 255
 
     rgb = np.stack([r, g, b], axis=-1).astype(np.uint8)
-    rgb[inside] = [0, 0, 0]  # Interior of the Mandelbrot set is black
+    rgb[inside] = [0, 0, 0]
     return rgb
+
+
+def _compute_escape_grid(z_init, c_grid, max_iter):
+    """Run vectorized z = z^2 + c escape-time iteration."""
+    z = z_init.copy()
+    escape_count = np.full(z.shape, max_iter, dtype=np.float64)
+    mask = np.ones(z.shape, dtype=bool)
+
+    for iteration in range(max_iter):
+        z[mask] = z[mask] ** 2 + c_grid[mask]
+        escaped = np.abs(z) > 2.0
+        newly_escaped = escaped & mask
+        escape_count[newly_escaped] = iteration
+        mask &= ~newly_escaped
+        if not mask.any():
+            break
+
+    return escape_count
 
 
 def run_mandelbrot_effect(args):
@@ -156,7 +174,6 @@ def run_mandelbrot_effect(args):
 
     for i in range(num_frames):
         progress = i / max(1, num_frames - 1) if num_frames > 1 else 0.0
-        # Exponential interpolation for smooth zoom into the target point
         current_zoom = args.start_zoom * ((args.end_zoom / args.start_zoom) ** progress)
 
         half_height = 1.5 / current_zoom
@@ -166,21 +183,41 @@ def run_mandelbrot_effect(args):
         imag = np.linspace(args.center_y - half_height, args.center_y + half_height, args.height)
         c = real[np.newaxis, :] + 1j * imag[:, np.newaxis]
 
-        z = np.zeros_like(c)
-        escape_count = np.full(c.shape, args.max_iter, dtype=np.float64)
-        mask = np.ones(c.shape, dtype=bool)
-
-        for iteration in range(args.max_iter):
-            z[mask] = z[mask] ** 2 + c[mask]
-            escaped = np.abs(z) > 2.0
-            newly_escaped = escaped & mask
-            escape_count[newly_escaped] = iteration
-            mask &= ~newly_escaped
-            if not mask.any():
-                break
-
+        escape_count = _compute_escape_grid(np.zeros_like(c), c, args.max_iter)
         phase = (i / num_frames) * args.color_cycle
-        rgb_array = _colorize_mandelbrot(escape_count, args.max_iter, args.palette, phase)
+        rgb_array = _colorize_fractal(escape_count, args.max_iter, args.palette, phase)
+        frames.append(Image.fromarray(rgb_array, mode="RGB"))
+
+    save_gif(frames, args.output, args.fps)
+
+
+def run_julia_effect(args):
+    """Generate animated Julia set fractals with morphing c-constants and zoom."""
+    num_frames = max(1, int(args.fps * args.duration))
+    frames = []
+    aspect = args.width / args.height
+
+    for i in range(num_frames):
+        progress = i / max(1, num_frames - 1) if num_frames > 1 else 0.0
+        current_zoom = args.start_zoom * ((args.end_zoom / args.start_zoom) ** progress)
+
+        half_height = 1.5 / current_zoom
+        half_width = half_height * aspect
+
+        real = np.linspace(args.center_x - half_width, args.center_x + half_width, args.width)
+        imag = np.linspace(args.center_y - half_height, args.center_y + half_height, args.height)
+        z0 = real[np.newaxis, :] + 1j * imag[:, np.newaxis]
+
+        # Optionally orbit the constant c smoothly over the animation loop
+        angle = (i / num_frames) * 2 * np.pi
+        c_real = args.c_real + args.orbit_radius * math.cos(angle)
+        c_imag = args.c_imag + args.orbit_radius * math.sin(angle)
+        c_val = complex(c_real, c_imag)
+        c_grid = np.full(z0.shape, c_val, dtype=np.complex128)
+
+        escape_count = _compute_escape_grid(z0, c_grid, args.max_iter)
+        phase = (i / num_frames) * args.color_cycle
+        rgb_array = _colorize_fractal(escape_count, args.max_iter, args.palette, phase)
         frames.append(Image.fromarray(rgb_array, mode="RGB"))
 
     save_gif(frames, args.output, args.fps)
@@ -194,6 +231,14 @@ def build_parser():
     shared_parser.add_argument("-f", "--fps", type=int, default=25, help="Frames per second (default: 25)")
     shared_parser.add_argument("-d", "--duration", type=float, default=2.0, help="Total duration in seconds (default: 2.0)")
     shared_parser.add_argument("-o", "--output", type=str, default="output.gif", help="Output filename (default: output.gif)")
+
+    # Shared fractal options inherited by Mandelbrot and Julia subcommands
+    fractal_parser = argparse.ArgumentParser(add_help=False)
+    fractal_parser.add_argument("--start-zoom", type=float, default=1.0, help="Starting magnification level (default: 1.0)")
+    fractal_parser.add_argument("--end-zoom", type=float, default=1.0, help="Ending magnification level (default: 1.0)")
+    fractal_parser.add_argument("--max-iter", type=int, default=80, help="Maximum escape iterations per pixel (default: 80)")
+    fractal_parser.add_argument("--palette", choices=["electric", "fire", "ocean", "grayscale"], default="electric", help="Color palette (default: electric)")
+    fractal_parser.add_argument("--color-cycle", type=float, default=1.0, help="Number of color palette cycles over duration (default: 1.0)")
 
     main_parser = argparse.ArgumentParser(
         description="Modular CLI tool for generating animated GIFs with multiple visual effects."
@@ -216,15 +261,23 @@ def build_parser():
     shape_parser.set_defaults(func=run_shape_effect)
 
     # Subcommand 3: mandelbrot
-    mandel_parser = subparsers.add_parser("mandelbrot", parents=[shared_parser], help="Generate animated Mandelbrot set zooms")
+    mandel_parser = subparsers.add_parser(
+        "mandelbrot", parents=[shared_parser, fractal_parser], help="Generate animated Mandelbrot set zooms"
+    )
     mandel_parser.add_argument("--center-x", type=float, default=-0.743643887037151, help="Real coordinate of zoom center (default: Seahorse Valley)")
     mandel_parser.add_argument("--center-y", type=float, default=0.131825904205330, help="Imaginary coordinate of zoom center (default: Seahorse Valley)")
-    mandel_parser.add_argument("--start-zoom", type=float, default=1.0, help="Starting magnification level (default: 1.0)")
-    mandel_parser.add_argument("--end-zoom", type=float, default=50.0, help="Ending magnification level (default: 50.0)")
-    mandel_parser.add_argument("--max-iter", type=int, default=80, help="Maximum escape iterations per pixel (default: 80)")
-    mandel_parser.add_argument("--palette", choices=["electric", "fire", "ocean", "grayscale"], default="electric", help="Color palette (default: electric)")
-    mandel_parser.add_argument("--color-cycle", type=float, default=1.0, help="Number of color palette cycles over duration (default: 1.0)")
     mandel_parser.set_defaults(func=run_mandelbrot_effect)
+
+    # Subcommand 4: julia
+    julia_parser = subparsers.add_parser(
+        "julia", parents=[shared_parser, fractal_parser], help="Generate animated Julia set fractals"
+    )
+    julia_parser.add_argument("--c-real", type=float, default=-0.7, help="Real part of complex constant c (default: -0.7)")
+    julia_parser.add_argument("--c-imag", type=float, default=0.27015, help="Imaginary part of complex constant c (default: 0.27015)")
+    julia_parser.add_argument("--orbit-radius", type=float, default=0.05, help="Circular morph radius around c over the loop; 0 for static shape (default: 0.05)")
+    julia_parser.add_argument("--center-x", type=float, default=0.0, help="Horizontal view center (default: 0.0)")
+    julia_parser.add_argument("--center-y", type=float, default=0.0, help="Vertical view center (default: 0.0)")
+    julia_parser.set_defaults(func=run_julia_effect)
 
     return main_parser
 
