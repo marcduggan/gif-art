@@ -120,6 +120,72 @@ def run_shape_effect(args):
     save_gif(frames, args.output, args.fps)
 
 
+def _colorize_mandelbrot(escape_count, max_iter, palette, phase):
+    """Map Mandelbrot escape iterations to RGB colors with smooth palette cycling."""
+    inside = escape_count >= max_iter
+    norm = (escape_count / max_iter) + phase
+
+    if palette == "electric":
+        r = (0.5 + 0.5 * np.sin(2 * np.pi * norm + 0.0)) * 255
+        g = (0.5 + 0.5 * np.sin(2 * np.pi * norm + 2.1)) * 255
+        b = (0.5 + 0.5 * np.sin(2 * np.pi * norm + 4.2)) * 255
+    elif palette == "fire":
+        t = norm % 1.0
+        r = np.clip(t * 3.0, 0, 1) * 255
+        g = np.clip(t * 3.0 - 1.0, 0, 1) * 255
+        b = np.clip(t * 3.0 - 2.0, 0, 1) * 255
+    elif palette == "ocean":
+        t = 0.5 + 0.5 * np.sin(2 * np.pi * norm)
+        r = (t ** 3) * 180
+        g = (t ** 1.5) * 230
+        b = (0.3 + 0.7 * t) * 255
+    else:  # grayscale
+        t = 0.5 + 0.5 * np.sin(2 * np.pi * norm)
+        r = g = b = t * 255
+
+    rgb = np.stack([r, g, b], axis=-1).astype(np.uint8)
+    rgb[inside] = [0, 0, 0]  # Interior of the Mandelbrot set is black
+    return rgb
+
+
+def run_mandelbrot_effect(args):
+    """Generate animated Mandelbrot set zooms and color-cycling fractals."""
+    num_frames = max(1, int(args.fps * args.duration))
+    frames = []
+    aspect = args.width / args.height
+
+    for i in range(num_frames):
+        progress = i / max(1, num_frames - 1) if num_frames > 1 else 0.0
+        # Exponential interpolation for smooth zoom into the target point
+        current_zoom = args.start_zoom * ((args.end_zoom / args.start_zoom) ** progress)
+
+        half_height = 1.5 / current_zoom
+        half_width = half_height * aspect
+
+        real = np.linspace(args.center_x - half_width, args.center_x + half_width, args.width)
+        imag = np.linspace(args.center_y - half_height, args.center_y + half_height, args.height)
+        c = real[np.newaxis, :] + 1j * imag[:, np.newaxis]
+
+        z = np.zeros_like(c)
+        escape_count = np.full(c.shape, args.max_iter, dtype=np.float64)
+        mask = np.ones(c.shape, dtype=bool)
+
+        for iteration in range(args.max_iter):
+            z[mask] = z[mask] ** 2 + c[mask]
+            escaped = np.abs(z) > 2.0
+            newly_escaped = escaped & mask
+            escape_count[newly_escaped] = iteration
+            mask &= ~newly_escaped
+            if not mask.any():
+                break
+
+        phase = (i / num_frames) * args.color_cycle
+        rgb_array = _colorize_mandelbrot(escape_count, args.max_iter, args.palette, phase)
+        frames.append(Image.fromarray(rgb_array, mode="RGB"))
+
+    save_gif(frames, args.output, args.fps)
+
+
 def build_parser():
     # Shared global options inherited by every effect subcommand
     shared_parser = argparse.ArgumentParser(add_help=False)
@@ -148,6 +214,17 @@ def build_parser():
     shape_parser.add_argument("--color", type=str, default="#FF6464", help="Shape fill color (default: #FF6464)")
     shape_parser.add_argument("--bg-color", type=str, default="#191932", help="Background color (default: #191932)")
     shape_parser.set_defaults(func=run_shape_effect)
+
+    # Subcommand 3: mandelbrot
+    mandel_parser = subparsers.add_parser("mandelbrot", parents=[shared_parser], help="Generate animated Mandelbrot set zooms")
+    mandel_parser.add_argument("--center-x", type=float, default=-0.743643887037151, help="Real coordinate of zoom center (default: Seahorse Valley)")
+    mandel_parser.add_argument("--center-y", type=float, default=0.131825904205330, help="Imaginary coordinate of zoom center (default: Seahorse Valley)")
+    mandel_parser.add_argument("--start-zoom", type=float, default=1.0, help="Starting magnification level (default: 1.0)")
+    mandel_parser.add_argument("--end-zoom", type=float, default=50.0, help="Ending magnification level (default: 50.0)")
+    mandel_parser.add_argument("--max-iter", type=int, default=80, help="Maximum escape iterations per pixel (default: 80)")
+    mandel_parser.add_argument("--palette", choices=["electric", "fire", "ocean", "grayscale"], default="electric", help="Color palette (default: electric)")
+    mandel_parser.add_argument("--color-cycle", type=float, default=1.0, help="Number of color palette cycles over duration (default: 1.0)")
+    mandel_parser.set_defaults(func=run_mandelbrot_effect)
 
     return main_parser
 
