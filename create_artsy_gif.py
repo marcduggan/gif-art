@@ -1,4 +1,5 @@
 import argparse
+import math
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -61,24 +62,58 @@ def run_math_effect(args):
     save_gif(frames, args.output, args.fps)
 
 
+def _regular_polygon_points(cx, cy, radius, sides, rotation_deg=-90):
+    """Calculate vertices for a regular polygon centered at (cx, cy)."""
+    points = []
+    for s in range(sides):
+        angle = math.radians(rotation_deg + (360 / sides) * s)
+        px = cx + radius * math.cos(angle)
+        py = cy + radius * math.sin(angle)
+        points.append((px, py))
+    return points
+
+
+def _star_points(cx, cy, outer_radius, inner_radius, points_count=5, rotation_deg=-90):
+    """Calculate alternating outer and inner vertices for a star shape."""
+    vertices = []
+    total_vertices = points_count * 2
+    for v in range(total_vertices):
+        angle = math.radians(rotation_deg + (360 / total_vertices) * v)
+        r = outer_radius if v % 2 == 0 else inner_radius
+        px = cx + r * math.cos(angle)
+        py = cy + r * math.sin(angle)
+        vertices.append((px, py))
+    return vertices
+
+
 def run_shape_effect(args):
     """Generate moving geometric shape animations."""
     num_frames = max(1, int(args.fps * args.duration))
     frames = []
-    radius = max(5, min(args.width, args.height) // 10)
+    radius = max(8, min(args.width, args.height) // 8)
 
     for i in range(num_frames):
         img = Image.new("RGB", (args.width, args.height), color=args.bg_color)
         draw = ImageDraw.Draw(img)
 
-        x = int((i / num_frames) * args.width)
-        y = args.height // 2
-        bbox = (x - radius, y - radius, x + radius, y + radius)
+        cx = int((i / num_frames) * args.width)
+        cy = args.height // 2
+        bbox = (cx - radius, cy - radius, cx + radius, cy + radius)
 
         if args.shape == "circle":
             draw.ellipse(bbox, fill=args.color)
         elif args.shape == "square":
             draw.rectangle(bbox, fill=args.color)
+        elif args.shape == "triangle":
+            draw.polygon(_regular_polygon_points(cx, cy, radius, sides=3), fill=args.color)
+        elif args.shape == "diamond":
+            draw.polygon(_regular_polygon_points(cx, cy, radius, sides=4, rotation_deg=0), fill=args.color)
+        elif args.shape == "pentagon":
+            draw.polygon(_regular_polygon_points(cx, cy, radius, sides=5), fill=args.color)
+        elif args.shape == "hexagon":
+            draw.polygon(_regular_polygon_points(cx, cy, radius, sides=6), fill=args.color)
+        elif args.shape == "star":
+            draw.polygon(_star_points(cx, cy, radius, radius * 0.45, points_count=5), fill=args.color)
 
         frames.append(img)
 
@@ -107,8 +142,9 @@ def build_parser():
     math_parser.set_defaults(func=run_math_effect)
 
     # Subcommand 2: shape
+    shape_choices = ["circle", "square", "triangle", "diamond", "pentagon", "hexagon", "star"]
     shape_parser = subparsers.add_parser("shape", parents=[shared_parser], help="Animate moving geometric shapes")
-    shape_parser.add_argument("--shape", choices=["circle", "square"], default="circle", help="Shape to draw (default: circle)")
+    shape_parser.add_argument("--shape", choices=shape_choices, default="circle", help=f"Shape to draw: {', '.join(shape_choices)} (default: circle)")
     shape_parser.add_argument("--color", type=str, default="#FF6464", help="Shape fill color (default: #FF6464)")
     shape_parser.add_argument("--bg-color", type=str, default="#191932", help="Background color (default: #191932)")
     shape_parser.set_defaults(func=run_shape_effect)
