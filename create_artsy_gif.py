@@ -7,7 +7,7 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 
-# Built-in presets for Julia sets, Mandelbrot locations, Math shaders, and Harmonic curves
+# Built-in presets
 JULIA_PRESETS = {
     "spiral": (-0.7, 0.27015),
     "dragon": (-0.8, 0.156),
@@ -34,7 +34,6 @@ MATH_PRESETS = {
 }
 
 HARMONIC_PRESETS = {
-    # (mode, freq_x, freq_y, outer_r, inner_r, pen_offset, cycles)
     "lissajous-knot": ("lissajous", 3.0, 4.0, 1.0, 0.35, 0.75, 1),
     "lissajous-crown": ("lissajous", 5.0, 6.0, 1.0, 0.35, 0.75, 1),
     "spiro-flower": ("hypotrochoid", 3.0, 4.0, 1.0, 0.35, 0.85, 7),
@@ -43,10 +42,11 @@ HARMONIC_PRESETS = {
 }
 
 SHAPE_CHOICES = ["circle", "square", "triangle", "diamond", "pentagon", "hexagon", "star"]
+SHAPE_BG_CHOICES = ["solid", "gradient", "starfield", "grid", "ripples", "stripes", "checkerboard", "plasma"]
 
 
 def save_gif(frames, output_filename, fps):
-    """Helper to save a list of PIL Images as a looping animated GIF."""
+    """Save a list of PIL Images as a looping animated GIF."""
     if not frames:
         raise ValueError("No frames generated to save.")
     frame_delay_ms = max(1, int(1000 / fps))
@@ -58,6 +58,14 @@ def save_gif(frames, output_filename, fps):
         loop=0,
     )
     print(f"Saved '{output_filename}' ({frames[0].width}x{frames[0].height}, {len(frames)} frames @ {fps} FPS)")
+
+
+def _parse_hex_color(hex_str):
+    """Convert '#RRGGBB' hex string into an (R, G, B) integer tuple."""
+    clean = hex_str.lstrip("#")
+    if len(clean) == 3:
+        clean = "".join(ch * 2 for ch in clean)
+    return tuple(int(clean[i : i + 2], 16) for i in (0, 2, 4))
 
 
 def run_math_effect(args):
@@ -102,11 +110,9 @@ def run_math_effect(args):
 
     for i in range(num_frames):
         safe_env["t"] = (i / num_frames) * 2 * np.pi
-
         red = eval(r_expr, {"__builtins__": None}, safe_env)
         green = eval(g_expr, {"__builtins__": None}, safe_env)
         blue = eval(b_expr, {"__builtins__": None}, safe_env)
-
         rgb_array = np.stack([to_uint8(red), to_uint8(green), to_uint8(blue)], axis=-1)
         frames.append(Image.fromarray(rgb_array, mode="RGB"))
 
@@ -114,40 +120,107 @@ def run_math_effect(args):
 
 
 def _regular_polygon_points(cx, cy, radius, sides, rotation_deg=-90):
-    """Calculate vertices for a regular polygon centered at (cx, cy)."""
     points = []
     for s in range(sides):
         angle = math.radians(rotation_deg + (360 / sides) * s)
-        px = cx + radius * math.cos(angle)
-        py = cy + radius * math.sin(angle)
-        points.append((px, py))
+        points.append((cx + radius * math.cos(angle), cy + radius * math.sin(angle)))
     return points
 
 
 def _star_points(cx, cy, outer_radius, inner_radius, points_count=5, rotation_deg=-90):
-    """Calculate alternating outer and inner vertices for a star shape."""
     vertices = []
     total_vertices = points_count * 2
     for v in range(total_vertices):
         angle = math.radians(rotation_deg + (360 / total_vertices) * v)
         r = outer_radius if v % 2 == 0 else inner_radius
-        px = cx + r * math.cos(angle)
-        py = cy + r * math.sin(angle)
-        vertices.append((px, py))
+        vertices.append((cx + r * math.cos(angle), cy + r * math.sin(angle)))
     return vertices
 
 
+def _render_shape_background(width, height, progress, bg_effect, bg_rgb, bg_rgb2, star_coords):
+    """Render vectorized animated backgrounds for the shape subcommand."""
+    if bg_effect == "solid":
+        return Image.new("RGB", (width, height), color=tuple(bg_rgb.astype(int)))
+
+    x_lin = np.linspace(-1.0, 1.0, width, dtype=np.float32)
+    y_lin = np.linspace(-1.0, 1.0, height, dtype=np.float32)
+    gx, gy = np.meshgrid(x_lin, y_lin)
+    phase = progress * 2.0 * np.pi
+
+    if bg_effect == "gradient":
+        mix = 0.5 + 0.5 * np.sin(gx * 2.0 + gy * 2.0 + phase)
+        arr = bg_rgb * (1.0 - mix[:, :, None]) + bg_rgb2 * mix[:, :, None]
+        return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
+
+    if bg_effect == "starfield":
+        img = Image.new("RGB", (width, height), color=tuple(bg_rgb.astype(int)))
+        draw = ImageDraw.Draw(img)
+        star_col = tuple(bg_rgb2.astype(int))
+        for sx, sy, speed, size in star_coords:
+            px = int(((sx - progress * speed) % 1.0) * width)
+            py = int(sy * height)
+            draw.ellipse((px - size, py - size, px + size, py + size), fill=star_col)
+        return img
+
+    if bg_effect == "grid":
+        scroll_x = (gx + progress * 0.5) * 8.0 * np.pi
+        scroll_y = (gy + progress * 0.5) * 8.0 * np.pi
+        line_mask = (np.abs(np.sin(scroll_x)) > 0.94) | (np.abs(np.sin(scroll_y)) > 0.94)
+        arr = np.where(line_mask[:, :, None], bg_rgb2, bg_rgb)
+        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+
+    if bg_effect == "ripples":
+        r = np.sqrt(gx**2 + gy**2)
+        wave = 0.5 + 0.5 * np.sin(r * 18.0 - phase * 2.0)
+        arr = bg_rgb * (1.0 - wave[:, :, None]) + bg_rgb2 * wave[:, :, None]
+        return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
+
+    if bg_effect == "stripes":
+        band = np.sin((gx + gy) * 10.0 * np.pi - phase * 2.0) > 0
+        arr = np.where(band[:, :, None], bg_rgb2, bg_rgb)
+        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+
+    if bg_effect == "checkerboard":
+        cx = np.floor((gx + progress * 0.5) * 5.0)
+        cy = np.floor((gy + progress * 0.5) * 5.0)
+        checker = ((cx + cy) % 2) == 0
+        arr = np.where(checker[:, :, None], bg_rgb2, bg_rgb)
+        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+
+    # plasma
+    v = (
+        np.sin(gx * 5.0 + phase)
+        + np.sin(gy * 5.0 - phase)
+        + np.sin((gx + gy) * 4.0 + phase)
+    ) / 3.0
+    mix = 0.5 + 0.5 * v
+    arr = bg_rgb * (1.0 - mix[:, :, None]) + bg_rgb2 * mix[:, :, None]
+    return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
+
+
 def run_shape_effect(args):
-    """Generate moving geometric shape animations."""
+    """Generate moving geometric shapes over customizable animated backgrounds."""
     num_frames = max(1, int(args.fps * args.duration))
     frames = []
     radius = max(8, min(args.width, args.height) // 8)
 
+    bg_rgb = np.array(_parse_hex_color(args.bg_color), dtype=np.float32)
+    bg_rgb2 = np.array(_parse_hex_color(args.bg_color2), dtype=np.float32)
+
+    rng = np.random.default_rng(42)
+    star_coords = [
+        (float(rng.random()), float(rng.random()), float(rng.choice([1.0, 2.0, 3.0])), int(rng.choice([1, 2])))
+        for _ in range(45)
+    ]
+
     for i in range(num_frames):
-        img = Image.new("RGB", (args.width, args.height), color=args.bg_color)
+        progress = i / num_frames
+        img = _render_shape_background(
+            args.width, args.height, progress, args.bg_effect, bg_rgb, bg_rgb2, star_coords
+        )
         draw = ImageDraw.Draw(img)
 
-        cx = int((i / num_frames) * args.width)
+        cx = int(progress * args.width)
         cy = args.height // 2
         bbox = (cx - radius, cy - radius, cx + radius, cy + radius)
 
@@ -172,7 +245,6 @@ def run_shape_effect(args):
 
 
 def _colorize_fractal(escape_count, max_iter, palette, phase):
-    """Map escape iterations to RGB colors with smooth palette cycling."""
     inside = escape_count >= max_iter
     norm = (escape_count / max_iter) + phase
 
@@ -190,7 +262,7 @@ def _colorize_fractal(escape_count, max_iter, palette, phase):
         r = (t ** 3) * 180
         g = (t ** 1.5) * 230
         b = (0.3 + 0.7 * t) * 255
-    else:  # grayscale
+    else:
         t = 0.5 + 0.5 * np.sin(2 * np.pi * norm)
         r = g = b = t * 255
 
@@ -200,7 +272,6 @@ def _colorize_fractal(escape_count, max_iter, palette, phase):
 
 
 def _compute_escape_grid(z_init, c_grid, max_iter):
-    """Run vectorized z = z^2 + c escape-time iteration."""
     z = z_init.copy()
     escape_count = np.full(z.shape, max_iter, dtype=np.float64)
     mask = np.ones(z.shape, dtype=bool)
@@ -281,16 +352,7 @@ def run_julia_effect(args):
     save_gif(frames, args.output, args.fps)
 
 
-def _parse_hex_color(hex_str):
-    """Convert '#RRGGBB' hex string into an (R, G, B) integer tuple."""
-    clean = hex_str.lstrip("#")
-    if len(clean) == 3:
-        clean = "".join(ch * 2 for ch in clean)
-    return tuple(int(clean[i : i + 2], 16) for i in (0, 2, 4))
-
-
 def _harmonic_segment_color(idx, total_segments, frame_progress, palette, base_rgb):
-    """Compute per-segment RGB color along a harmonic trail."""
     t = idx / max(1, total_segments - 1)
     if palette == "solid":
         return base_rgb
@@ -306,7 +368,7 @@ def _harmonic_segment_color(idx, total_segments, frame_progress, palette, base_r
         g = int((0.2 + 0.8 * math.cos(phase * 0.5) ** 2) * 255)
         b = int((0.6 + 0.4 * math.cos(phase)) * 255)
         return (r, g, b)
-    else:  # fire
+    else:
         r = int(min(255, t * 510))
         g = int(max(0, min(255, (t - 0.35) * 420)))
         b = int(max(0, min(255, (t - 0.75) * 600)))
@@ -314,7 +376,7 @@ def _harmonic_segment_color(idx, total_segments, frame_progress, palette, base_r
 
 
 def run_harmonic_effect(args):
-    """Generate animated Lissajous harmonic curves and Spirograph (trochoid) loops."""
+    """Generate animated Lissajous harmonic curves and Spirograph loops."""
     num_frames = max(1, int(args.fps * args.duration))
     frames = []
 
@@ -371,9 +433,7 @@ def run_harmonic_effect(args):
         if args.rotate:
             rot = progress * 2 * np.pi
             cos_r, sin_r = math.cos(rot), math.sin(rot)
-            x_rot = x_norm * cos_r - y_norm * sin_r
-            y_rot = x_norm * sin_r + y_norm * cos_r
-            x_norm, y_norm = x_rot, y_rot
+            x_norm, y_norm = x_norm * cos_r - y_norm * sin_r, x_norm * sin_r + y_norm * cos_r
 
         px = cx0 + x_norm * half_w
         py = cy0 + y_norm * half_h
@@ -382,11 +442,9 @@ def run_harmonic_effect(args):
         if args.trail_length < 1.0:
             head = int(progress * samples)
             indices = (np.arange(head - trail_count, head)) % samples
-            px_vis = px[indices]
-            py_vis = py[indices]
+            px_vis, py_vis = px[indices], py[indices]
         else:
-            px_vis = px
-            py_vis = py
+            px_vis, py_vis = px, py
 
         canvas = Image.new("RGB", (args.width, args.height), color=bg_rgb)
         stroke_layer = Image.new("RGB", (args.width, args.height), color=(0, 0, 0))
@@ -403,26 +461,21 @@ def run_harmonic_effect(args):
                 width=args.line_width,
             )
 
+        arr_bg = np.asarray(canvas, dtype=np.uint16)
+        arr_stroke = np.asarray(stroke_layer, dtype=np.uint16)
         if args.glow > 0:
             glow_layer = stroke_layer.filter(ImageFilter.GaussianBlur(radius=args.glow))
-            arr_bg = np.asarray(canvas, dtype=np.uint16)
-            arr_stroke = np.asarray(stroke_layer, dtype=np.uint16)
             arr_glow = np.asarray(glow_layer, dtype=np.uint16)
             combined = np.clip(arr_bg + arr_stroke + arr_glow, 0, 255).astype(np.uint8)
-            canvas = Image.fromarray(combined, mode="RGB")
         else:
-            arr_bg = np.asarray(canvas, dtype=np.uint16)
-            arr_stroke = np.asarray(stroke_layer, dtype=np.uint16)
             combined = np.clip(arr_bg + arr_stroke, 0, 255).astype(np.uint8)
-            canvas = Image.fromarray(combined, mode="RGB")
 
-        frames.append(canvas)
+        frames.append(Image.fromarray(combined, mode="RGB"))
 
     save_gif(frames, args.output, args.fps)
 
 
 def _generation_rgb(gen_idx, palette, phase_offset=0.0):
-    """Return an (R, G, B) tuple in [0, 255] that shifts smoothly per cell generation."""
     if palette == "bio-neon":
         hue = (0.48 + gen_idx * 0.13 + phase_offset) % 1.0
         r, g, b = colorsys.hsv_to_rgb(hue, 0.85, 0.95)
@@ -432,14 +485,14 @@ def _generation_rgb(gen_idx, palette, phase_offset=0.0):
     elif palette == "sunset":
         hue = (0.03 + gen_idx * 0.11 + phase_offset) % 1.0
         r, g, b = colorsys.hsv_to_rgb(hue, 0.82, 0.96)
-    else:  # pastel
+    else:
         hue = (0.35 + gen_idx * 0.15 + phase_offset) % 1.0
         r, g, b = colorsys.hsv_to_rgb(hue, 0.48, 0.96)
     return np.array([r * 255.0, g * 255.0, b * 255.0], dtype=np.float32)
 
 
 def run_cells_effect(args):
-    """Simulate biological cell growth, mitosis division, soft-body repulsion, and color shifts."""
+    """Simulate biological cell growth, mitosis division, and generation color shifts."""
     num_frames = max(1, int(args.fps * args.duration))
     frames = []
     rng = np.random.default_rng(args.seed)
@@ -470,18 +523,12 @@ def run_cells_effect(args):
 
     divisions = max(1, args.divisions)
     growth_per_frame = (divisions + 0.35) / max(1, num_frames)
-
     bg_rgb = np.array(_parse_hex_color(args.bg_color), dtype=np.float32)
 
-    for frame_idx in range(num_frames):
+    for _ in range(num_frames):
         maturity += growth_per_frame * rng.uniform(0.85, 1.15, size=len(positions)).astype(np.float32)
 
-        new_positions = []
-        new_velocities = []
-        new_generations = []
-        new_maturity = []
-        new_radii = []
-
+        new_positions, new_velocities, new_generations, new_maturity, new_radii = [], [], [], [], []
         for idx in range(len(positions)):
             gen = generations[idx]
             target_r = max(min_dim * 0.032, base_radius / (1.32 ** gen))
@@ -522,8 +569,7 @@ def run_cells_effect(args):
             overlap = np.maximum(0.0, desired - dist)
             np.fill_diagonal(overlap, 0.0)
             force_dir = diff / dist[:, :, np.newaxis]
-            repulsion = np.sum(force_dir * (overlap[:, :, np.newaxis] * 0.18), axis=1)
-            velocities += repulsion
+            velocities += np.sum(force_dir * (overlap[:, :, np.newaxis] * 0.18), axis=1)
 
         to_center = np.array([cx0, cy0], dtype=np.float32) - positions
         velocities += to_center * 0.008
@@ -537,22 +583,18 @@ def run_cells_effect(args):
 
         dx = gx[np.newaxis, :, :] - positions[:, 0, np.newaxis, np.newaxis]
         dy = gy[np.newaxis, :, :] - positions[:, 1, np.newaxis, np.newaxis]
-        pixel_dist = np.sqrt(dx * dx + dy * dy)
-        norm_dist = pixel_dist / radii[:, np.newaxis, np.newaxis]
+        norm_dist = np.sqrt(dx * dx + dy * dy) / radii[:, np.newaxis, np.newaxis]
 
         nearest_idx = np.argmin(norm_dist, axis=0)
         nearest_dist = np.min(norm_dist, axis=0)
 
         if n_cells > 1:
             part = np.partition(norm_dist, 1, axis=0)
-            second_dist = part[1]
-            wall_gap = second_dist - nearest_dist
+            wall_gap = part[1] - nearest_dist
         else:
             wall_gap = np.full_like(nearest_dist, 10.0)
 
-        cell_colors = np.stack(
-            [_generation_rgb(int(g), args.palette) for g in generations], axis=0
-        )
+        cell_colors = np.stack([_generation_rgb(int(g), args.palette) for g in generations], axis=0)
         pixel_base_rgb = cell_colors[nearest_idx]
 
         cyto_shade = np.clip(1.08 - 0.38 * (nearest_dist ** 1.6), 0.45, 1.15)[:, :, np.newaxis]
@@ -579,7 +621,6 @@ def run_cells_effect(args):
 
 
 def _random_hex_color(rng, min_val=0.3, max_val=1.0):
-    """Generate a random vibrant or dark '#RRGGBB' hex color."""
     h = rng.random()
     s = rng.uniform(0.65, 1.0)
     v = rng.uniform(min_val, max_val)
@@ -588,12 +629,11 @@ def _random_hex_color(rng, min_val=0.3, max_val=1.0):
 
 
 def generate_random_args(base_args):
-    """Pick a random effect subcommand and populate randomized parameters while respecting global flags."""
+    """Pick a random effect subcommand and randomized parameters while respecting global flags."""
     rng = random.Random(base_args.seed)
     available_effects = ["math", "shape", "mandelbrot", "julia", "harmonic", "cells"]
     chosen_effect = rng.choice(available_effects)
 
-    # Build randomized CLI tokens for the chosen effect while preserving user-passed global options
     cli_tokens = [
         chosen_effect,
         "-w", str(base_args.width),
@@ -604,11 +644,8 @@ def generate_random_args(base_args):
     ]
 
     if chosen_effect == "math":
-        freq1 = rng.randint(4, 18)
-        freq2 = rng.randint(4, 18)
-        freq3 = rng.randint(5, 22)
-        op1 = rng.choice(["sin", "cos"])
-        op2 = rng.choice(["sin", "cos"])
+        freq1, freq2, freq3 = rng.randint(4, 16), rng.randint(4, 16), rng.randint(5, 20)
+        op1, op2 = rng.choice(["sin", "cos"]), rng.choice(["sin", "cos"])
         exprs = [
             f"{op1}(x * {freq1} + t)",
             f"{op2}(y * {freq2} - t)",
@@ -621,27 +658,27 @@ def generate_random_args(base_args):
         cli_tokens += [
             "--shape", rng.choice(SHAPE_CHOICES),
             "--color", _random_hex_color(rng, 0.75, 1.0),
-            "--bg-color", _random_hex_color(rng, 0.08, 0.25),
+            "--bg-effect", rng.choice(SHAPE_BG_CHOICES),
+            "--bg-color", _random_hex_color(rng, 0.06, 0.22),
+            "--bg-color2", _random_hex_color(rng, 0.35, 0.75),
         ]
 
     elif chosen_effect == "mandelbrot":
         preset = rng.choice(list(MANDELBROT_PRESETS.keys()))
         start_z = round(rng.uniform(0.8, 2.5), 2)
-        end_z = round(start_z * rng.uniform(8.0, 45.0), 2)
+        end_z = round(start_z * rng.uniform(6.0, 30.0), 2)
         cli_tokens += [
             "--preset", preset,
             "--start-zoom", str(start_z),
             "--end-zoom", str(end_z),
-            "--max-iter", str(rng.randint(70, 120)),
+            "--max-iter", str(rng.randint(60, 100)),
             "--palette", rng.choice(["electric", "fire", "ocean", "grayscale"]),
             "--color-cycle", str(round(rng.uniform(0.5, 2.0), 2)),
         ]
 
     elif chosen_effect == "julia":
-        # Either pick a known preset or generate a mathematically interesting complex constant near the main cardioid boundary
         if rng.random() < 0.5:
-            preset = rng.choice(list(JULIA_PRESETS.keys()))
-            c_real, c_imag = JULIA_PRESETS[preset]
+            c_real, c_imag = JULIA_PRESETS[rng.choice(list(JULIA_PRESETS.keys()))]
         else:
             ang = rng.uniform(0, 2 * math.pi)
             c_real = round(0.7885 * math.cos(ang), 4)
@@ -651,26 +688,25 @@ def generate_random_args(base_args):
             "--c-imag", str(c_imag),
             "--orbit-radius", str(round(rng.uniform(0.02, 0.08), 3)),
             "--start-zoom", "1.0",
-            "--end-zoom", str(round(rng.uniform(1.0, 3.0), 2)),
-            "--max-iter", str(rng.randint(70, 110)),
+            "--end-zoom", str(round(rng.uniform(1.0, 2.5), 2)),
+            "--max-iter", str(rng.randint(60, 95)),
             "--palette", rng.choice(["electric", "fire", "ocean", "grayscale"]),
             "--color-cycle", str(round(rng.uniform(0.5, 2.0), 2)),
         ]
 
     elif chosen_effect == "harmonic":
-        mode = rng.choice(["lissajous", "hypotrochoid", "epitrochoid"])
         cli_tokens += [
-            "--mode", mode,
+            "--mode", rng.choice(["lissajous", "hypotrochoid", "epitrochoid"]),
             "--freq-x", str(rng.randint(2, 7)),
             "--freq-y", str(rng.randint(3, 8)),
             "--outer-radius", "1.0",
             "--inner-radius", str(round(rng.uniform(0.18, 0.45), 2)),
             "--pen-offset", str(round(rng.uniform(0.45, 0.95), 2)),
-            "--cycles", str(rng.randint(5, 12)),
+            "--cycles", str(rng.randint(5, 10)),
             "--phase-speed", str(rng.choice([1.0, 2.0])),
             "--trail-length", str(round(rng.choice([1.0, 1.0, 0.35, 0.55]), 2)),
             "--line-width", str(rng.randint(2, 3)),
-            "--glow", str(round(rng.uniform(2.0, 4.5), 1)),
+            "--glow", str(round(rng.uniform(2.0, 4.0), 1)),
             "--palette", rng.choice(["neon", "rainbow", "fire", "solid"]),
             "--color", _random_hex_color(rng, 0.8, 1.0),
             "--bg-color", _random_hex_color(rng, 0.04, 0.14),
@@ -682,7 +718,7 @@ def generate_random_args(base_args):
         cli_tokens += [
             "--initial-cells", str(rng.randint(1, 3)),
             "--divisions", str(rng.randint(3, 5)),
-            "--max-cells", str(rng.choice([24, 32, 48])),
+            "--max-cells", str(rng.choice([20, 28, 36])),
             "--palette", rng.choice(["bio-neon", "microscope", "sunset", "pastel"]),
             "--membrane-width", str(round(rng.uniform(1.0, 2.5), 1)),
             "--drift", str(round(rng.uniform(0.8, 2.0), 2)),
@@ -697,7 +733,6 @@ def generate_random_args(base_args):
 
 
 def build_parser():
-    # Shared global options inherited by every effect subcommand and top-level --random mode
     shared_parser = argparse.ArgumentParser(add_help=False)
     shared_parser.add_argument("-w", "--width", type=int, default=400, help="Output width in pixels (default: 400)")
     shared_parser.add_argument("-H", "--height", type=int, default=400, help="Output height in pixels (default: 400)")
@@ -705,7 +740,6 @@ def build_parser():
     shared_parser.add_argument("-d", "--duration", type=float, default=2.0, help="Total duration in seconds (default: 2.0)")
     shared_parser.add_argument("-o", "--output", type=str, default="output.gif", help="Output filename (default: output.gif)")
 
-    # Shared fractal options inherited by Mandelbrot and Julia subcommands
     fractal_parser = argparse.ArgumentParser(add_help=False)
     fractal_parser.add_argument("--start-zoom", type=float, default=1.0, help="Starting magnification level (default: 1.0)")
     fractal_parser.add_argument("--end-zoom", type=float, default=1.0, help="Ending magnification level (default: 1.0)")
@@ -740,25 +774,23 @@ def build_parser():
     math_parser.set_defaults(func=run_math_effect)
 
     # Subcommand 2: shape
-    shape_parser = subparsers.add_parser("shape", parents=[shared_parser], help="Animate moving geometric shapes")
+    shape_parser = subparsers.add_parser("shape", parents=[shared_parser], help="Animate geometric shapes over varied backgrounds")
     shape_parser.add_argument("--shape", choices=SHAPE_CHOICES, default="circle", help=f"Shape to draw: {', '.join(SHAPE_CHOICES)} (default: circle)")
     shape_parser.add_argument("--color", type=str, default="#FF6464", help="Shape fill color (default: #FF6464)")
-    shape_parser.add_argument("--bg-color", type=str, default="#191932", help="Background color (default: #191932)")
+    shape_parser.add_argument("--bg-effect", choices=SHAPE_BG_CHOICES, default="solid", help=f"Animated background effect: {', '.join(SHAPE_BG_CHOICES)} (default: solid)")
+    shape_parser.add_argument("--bg-color", type=str, default="#191932", help="Primary background color (default: #191932)")
+    shape_parser.add_argument("--bg-color2", type=str, default="#3B4278", help="Secondary accent color for patterned/animated backgrounds (default: #3B4278)")
     shape_parser.set_defaults(func=run_shape_effect)
 
     # Subcommand 3: mandelbrot
-    mandel_parser = subparsers.add_parser(
-        "mandelbrot", parents=[shared_parser, fractal_parser], help="Generate animated Mandelbrot set zooms"
-    )
+    mandel_parser = subparsers.add_parser("mandelbrot", parents=[shared_parser, fractal_parser], help="Generate animated Mandelbrot set zooms")
     mandel_parser.add_argument("--preset", choices=list(MANDELBROT_PRESETS.keys()), default="seahorse", help="Named Mandelbrot zoom target (default: seahorse)")
     mandel_parser.add_argument("--center-x", type=float, default=None, help="Custom real zoom center (overrides preset)")
     mandel_parser.add_argument("--center-y", type=float, default=None, help="Custom imaginary zoom center (overrides preset)")
     mandel_parser.set_defaults(func=run_mandelbrot_effect)
 
     # Subcommand 4: julia
-    julia_parser = subparsers.add_parser(
-        "julia", parents=[shared_parser, fractal_parser], help="Generate animated Julia set fractals"
-    )
+    julia_parser = subparsers.add_parser("julia", parents=[shared_parser, fractal_parser], help="Generate animated Julia set fractals")
     julia_parser.add_argument("--preset", choices=list(JULIA_PRESETS.keys()), default="spiral", help="Named Julia constant preset (default: spiral)")
     julia_parser.add_argument("--c-real", type=float, default=None, help="Custom real part of c (overrides preset)")
     julia_parser.add_argument("--c-imag", type=float, default=None, help="Custom imaginary part of c (overrides preset)")
@@ -767,22 +799,10 @@ def build_parser():
     julia_parser.add_argument("--center-y", type=float, default=0.0, help="Vertical view center (default: 0.0)")
     julia_parser.set_defaults(func=run_julia_effect)
 
-    # Subcommand 5: harmonic (Lissajous curves & Spirographs)
-    harmonic_parser = subparsers.add_parser(
-        "harmonic", parents=[shared_parser], help="Generate animated Lissajous harmonic curves and Spirographs"
-    )
-    harmonic_parser.add_argument(
-        "--preset",
-        choices=list(HARMONIC_PRESETS.keys()),
-        default="spiro-flower",
-        help="Named curve preset (default: spiro-flower)",
-    )
-    harmonic_parser.add_argument(
-        "--mode",
-        choices=["lissajous", "hypotrochoid", "epitrochoid"],
-        default=None,
-        help="Curve type: lissajous, hypotrochoid (inside spirograph), or epitrochoid (outside spirograph)",
-    )
+    # Subcommand 5: harmonic
+    harmonic_parser = subparsers.add_parser("harmonic", parents=[shared_parser], help="Generate animated Lissajous curves and Spirographs")
+    harmonic_parser.add_argument("--preset", choices=list(HARMONIC_PRESETS.keys()), default="spiro-flower", help="Named curve preset (default: spiro-flower)")
+    harmonic_parser.add_argument("--mode", choices=["lissajous", "hypotrochoid", "epitrochoid"], default=None, help="Curve type")
     harmonic_parser.add_argument("--freq-x", type=float, default=None, help="Horizontal frequency for Lissajous mode")
     harmonic_parser.add_argument("--freq-y", type=float, default=None, help="Vertical frequency for Lissajous mode")
     harmonic_parser.add_argument("--outer-radius", type=float, default=None, help="Fixed outer ring radius R for spirographs")
@@ -790,28 +810,26 @@ def build_parser():
     harmonic_parser.add_argument("--pen-offset", type=float, default=None, help="Pen distance d from rolling gear center")
     harmonic_parser.add_argument("--cycles", type=int, default=None, help="Number of 2*pi revolutions to close the curve")
     harmonic_parser.add_argument("--phase-speed", type=float, default=1.0, help="Phase shift cycles over the GIF duration (default: 1.0)")
-    harmonic_parser.add_argument("--trail-length", type=float, default=1.0, help="Fraction of curve visible (0.05 to 1.0; <1 creates a comet tail, default: 1.0)")
+    harmonic_parser.add_argument("--trail-length", type=float, default=1.0, help="Fraction of curve visible (0.05 to 1.0, default: 1.0)")
     harmonic_parser.add_argument("--line-width", type=int, default=2, help="Stroke thickness in pixels (default: 2)")
     harmonic_parser.add_argument("--glow", type=float, default=3.0, help="Neon blur glow radius; 0 to disable (default: 3.0)")
     harmonic_parser.add_argument("--palette", choices=["neon", "rainbow", "fire", "solid"], default="neon", help="Stroke color palette (default: neon)")
-    harmonic_parser.add_argument("--color", type=str, default="#00FFCC", help="Hex stroke color when --palette solid is used (default: #00FFCC)")
+    harmonic_parser.add_argument("--color", type=str, default="#00FFCC", help="Hex stroke color for solid palette (default: #00FFCC)")
     harmonic_parser.add_argument("--bg-color", type=str, default="#0B0C1A", help="Background hex color (default: #0B0C1A)")
     harmonic_parser.add_argument("--rotate", action="store_true", help="Rotate the entire curve 360 degrees over the duration")
     harmonic_parser.add_argument("--samples", type=int, default=900, help="Number of line segments sampled per frame (default: 900)")
     harmonic_parser.set_defaults(func=run_harmonic_effect)
 
-    # Subcommand 6: cells (Biological Mitosis & Cell Division)
-    cells_parser = subparsers.add_parser(
-        "cells", parents=[shared_parser], help="Simulate biological cells dividing via mitosis and shifting color"
-    )
+    # Subcommand 6: cells
+    cells_parser = subparsers.add_parser("cells", parents=[shared_parser], help="Simulate biological cells dividing via mitosis")
     cells_parser.add_argument("--initial-cells", type=int, default=1, help="Starting parent cells at frame 0 (default: 1)")
     cells_parser.add_argument("--divisions", type=int, default=4, help="Target waves of cell division over the duration (default: 4)")
     cells_parser.add_argument("--max-cells", type=int, default=32, help="Maximum total cells allowed (default: 32)")
     cells_parser.add_argument("--palette", choices=["bio-neon", "microscope", "sunset", "pastel"], default="bio-neon", help="Generation color shift palette (default: bio-neon)")
-    cells_parser.add_argument("--membrane-width", type=float, default=1.5, help="Thickness of intercellular walls between pressed cells (default: 1.5)")
+    cells_parser.add_argument("--membrane-width", type=float, default=1.5, help="Thickness of intercellular walls (default: 1.5)")
     cells_parser.add_argument("--no-nucleus", action="store_false", dest="nucleus", help="Hide glowing inner cell nuclei")
     cells_parser.add_argument("--drift", type=float, default=1.2, help="Organic swimming and division push speed (default: 1.2)")
-    cells_parser.add_argument("--bg-color", type=str, default="#070B14", help="Petri dish fluid background color (default: #070B14)")
+    cells_parser.add_argument("--bg-color", type=str, default="#070B14", help="Petri dish background color (default: #070B14)")
     cells_parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducible cell split angles (default: 42)")
     cells_parser.set_defaults(func=run_cells_effect, nucleus=True)
 
