@@ -4,6 +4,33 @@ import numpy as np
 from PIL import Image, ImageDraw
 
 
+# Built-in presets for Julia sets, Mandelbrot locations, and Math shaders
+JULIA_PRESETS = {
+    "spiral": (-0.7, 0.27015),
+    "dragon": (-0.8, 0.156),
+    "dendrite": (0.0, 1.0),
+    "rabbit": (-0.123, 0.745),
+    "siegel": (-0.391, -0.587),
+    "galaxy": (0.285, 0.01),
+    "snowflake": (-0.4, 0.6),
+}
+
+MANDELBROT_PRESETS = {
+    "overview": (-0.5, 0.0),
+    "seahorse": (-0.743643887037151, 0.131825904205330),
+    "elephant": (0.281717921930775, 0.5771052841488505),
+    "triple-spiral": (-0.088, 0.654),
+    "mini-brot": (-1.7497591451303665, 0.0),
+}
+
+MATH_PRESETS = {
+    "ripples": ("sin(r * 20 - t)", "cos(r * 20 - t)", "0"),
+    "spiral": ("sin(theta * 5 + r * 10 - t)", "cos(theta * 5 - t)", "sin(r * 5)"),
+    "plasma": ("sin(x * 6 + t)", "sin(y * 6 + t)", "sin((x + y) * 6 + t)"),
+    "vortex": ("cos(theta * 3 + sin(r * 8 - t))", "sin(theta * 3 - t)", "cos(r * 10 + t)"),
+}
+
+
 def save_gif(frames, output_filename, fps):
     """Helper to save a list of PIL Images as a looping animated GIF."""
     if not frames:
@@ -23,6 +50,16 @@ def run_math_effect(args):
     """Generate pixel-shader animations driven by mathematical formulas."""
     num_frames = max(1, int(args.fps * args.duration))
     frames = []
+
+    if args.preset:
+        default_r, default_g, default_b = MATH_PRESETS[args.preset]
+        r_expr = args.red if args.red is not None else default_r
+        g_expr = args.green if args.green is not None else default_g
+        b_expr = args.blue if args.blue is not None else default_b
+    else:
+        r_expr = args.red if args.red is not None else "sin(x * 10 + t)"
+        g_expr = args.green if args.green is not None else "cos(y * 10 + t)"
+        b_expr = args.blue if args.blue is not None else "sin(r * 15 - t)"
 
     x_lin = np.linspace(-1, 1, args.width)
     y_lin = np.linspace(-1, 1, args.height)
@@ -52,9 +89,9 @@ def run_math_effect(args):
     for i in range(num_frames):
         safe_env["t"] = (i / num_frames) * 2 * np.pi
 
-        red = eval(args.red, {"__builtins__": None}, safe_env)
-        green = eval(args.green, {"__builtins__": None}, safe_env)
-        blue = eval(args.blue, {"__builtins__": None}, safe_env)
+        red = eval(r_expr, {"__builtins__": None}, safe_env)
+        green = eval(g_expr, {"__builtins__": None}, safe_env)
+        blue = eval(b_expr, {"__builtins__": None}, safe_env)
 
         rgb_array = np.stack([to_uint8(red), to_uint8(green), to_uint8(blue)], axis=-1)
         frames.append(Image.fromarray(rgb_array, mode="RGB"))
@@ -172,6 +209,10 @@ def run_mandelbrot_effect(args):
     frames = []
     aspect = args.width / args.height
 
+    preset_x, preset_y = MANDELBROT_PRESETS[args.preset]
+    center_x = args.center_x if args.center_x is not None else preset_x
+    center_y = args.center_y if args.center_y is not None else preset_y
+
     for i in range(num_frames):
         progress = i / max(1, num_frames - 1) if num_frames > 1 else 0.0
         current_zoom = args.start_zoom * ((args.end_zoom / args.start_zoom) ** progress)
@@ -179,8 +220,8 @@ def run_mandelbrot_effect(args):
         half_height = 1.5 / current_zoom
         half_width = half_height * aspect
 
-        real = np.linspace(args.center_x - half_width, args.center_x + half_width, args.width)
-        imag = np.linspace(args.center_y - half_height, args.center_y + half_height, args.height)
+        real = np.linspace(center_x - half_width, center_x + half_width, args.width)
+        imag = np.linspace(center_y - half_height, center_y + half_height, args.height)
         c = real[np.newaxis, :] + 1j * imag[:, np.newaxis]
 
         escape_count = _compute_escape_grid(np.zeros_like(c), c, args.max_iter)
@@ -197,6 +238,10 @@ def run_julia_effect(args):
     frames = []
     aspect = args.width / args.height
 
+    preset_real, preset_imag = JULIA_PRESETS[args.preset]
+    base_c_real = args.c_real if args.c_real is not None else preset_real
+    base_c_imag = args.c_imag if args.c_imag is not None else preset_imag
+
     for i in range(num_frames):
         progress = i / max(1, num_frames - 1) if num_frames > 1 else 0.0
         current_zoom = args.start_zoom * ((args.end_zoom / args.start_zoom) ** progress)
@@ -208,10 +253,9 @@ def run_julia_effect(args):
         imag = np.linspace(args.center_y - half_height, args.center_y + half_height, args.height)
         z0 = real[np.newaxis, :] + 1j * imag[:, np.newaxis]
 
-        # Optionally orbit the constant c smoothly over the animation loop
         angle = (i / num_frames) * 2 * np.pi
-        c_real = args.c_real + args.orbit_radius * math.cos(angle)
-        c_imag = args.c_imag + args.orbit_radius * math.sin(angle)
+        c_real = base_c_real + args.orbit_radius * math.cos(angle)
+        c_imag = base_c_imag + args.orbit_radius * math.sin(angle)
         c_val = complex(c_real, c_imag)
         c_grid = np.full(z0.shape, c_val, dtype=np.complex128)
 
@@ -247,9 +291,10 @@ def build_parser():
 
     # Subcommand 1: math
     math_parser = subparsers.add_parser("math", parents=[shared_parser], help="Generate pixel shaders from math formulas")
-    math_parser.add_argument("--red", type=str, default="sin(x * 10 + t)", help="Formula for Red channel")
-    math_parser.add_argument("--green", type=str, default="cos(y * 10 + t)", help="Formula for Green channel")
-    math_parser.add_argument("--blue", type=str, default="sin(r * 15 - t)", help="Formula for Blue channel")
+    math_parser.add_argument("--preset", choices=list(MATH_PRESETS.keys()), default=None, help="Named formula preset")
+    math_parser.add_argument("--red", type=str, default=None, help="Formula for Red channel (overrides preset)")
+    math_parser.add_argument("--green", type=str, default=None, help="Formula for Green channel (overrides preset)")
+    math_parser.add_argument("--blue", type=str, default=None, help="Formula for Blue channel (overrides preset)")
     math_parser.set_defaults(func=run_math_effect)
 
     # Subcommand 2: shape
@@ -264,16 +309,18 @@ def build_parser():
     mandel_parser = subparsers.add_parser(
         "mandelbrot", parents=[shared_parser, fractal_parser], help="Generate animated Mandelbrot set zooms"
     )
-    mandel_parser.add_argument("--center-x", type=float, default=-0.743643887037151, help="Real coordinate of zoom center (default: Seahorse Valley)")
-    mandel_parser.add_argument("--center-y", type=float, default=0.131825904205330, help="Imaginary coordinate of zoom center (default: Seahorse Valley)")
+    mandel_parser.add_argument("--preset", choices=list(MANDELBROT_PRESETS.keys()), default="seahorse", help="Named Mandelbrot zoom target (default: seahorse)")
+    mandel_parser.add_argument("--center-x", type=float, default=None, help="Custom real zoom center (overrides preset)")
+    mandel_parser.add_argument("--center-y", type=float, default=None, help="Custom imaginary zoom center (overrides preset)")
     mandel_parser.set_defaults(func=run_mandelbrot_effect)
 
     # Subcommand 4: julia
     julia_parser = subparsers.add_parser(
         "julia", parents=[shared_parser, fractal_parser], help="Generate animated Julia set fractals"
     )
-    julia_parser.add_argument("--c-real", type=float, default=-0.7, help="Real part of complex constant c (default: -0.7)")
-    julia_parser.add_argument("--c-imag", type=float, default=0.27015, help="Imaginary part of complex constant c (default: 0.27015)")
+    julia_parser.add_argument("--preset", choices=list(JULIA_PRESETS.keys()), default="spiral", help="Named Julia constant preset (default: spiral)")
+    julia_parser.add_argument("--c-real", type=float, default=None, help="Custom real part of c (overrides preset)")
+    julia_parser.add_argument("--c-imag", type=float, default=None, help="Custom imaginary part of c (overrides preset)")
     julia_parser.add_argument("--orbit-radius", type=float, default=0.05, help="Circular morph radius around c over the loop; 0 for static shape (default: 0.05)")
     julia_parser.add_argument("--center-x", type=float, default=0.0, help="Horizontal view center (default: 0.0)")
     julia_parser.add_argument("--center-y", type=float, default=0.0, help="Vertical view center (default: 0.0)")
