@@ -1,6 +1,8 @@
 import argparse
 import colorsys
 import math
+import random
+import sys
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -39,6 +41,8 @@ HARMONIC_PRESETS = {
     "spiro-star": ("hypotrochoid", 3.0, 4.0, 1.0, 0.28, 0.90, 7),
     "spiro-lace": ("epitrochoid", 3.0, 4.0, 1.0, 0.22, 0.65, 11),
 }
+
+SHAPE_CHOICES = ["circle", "square", "triangle", "diamond", "pentagon", "hexagon", "star"]
 
 
 def save_gif(frames, output_filename, fps):
@@ -574,8 +578,126 @@ def run_cells_effect(args):
     save_gif(frames, args.output, args.fps)
 
 
+def _random_hex_color(rng, min_val=0.3, max_val=1.0):
+    """Generate a random vibrant or dark '#RRGGBB' hex color."""
+    h = rng.random()
+    s = rng.uniform(0.65, 1.0)
+    v = rng.uniform(min_val, max_val)
+    r, g, b = colorsys.hsv_to_rgb(h, s, v)
+    return f"#{int(r * 255):02X}{int(g * 255):02X}{int(b * 255):02X}"
+
+
+def generate_random_args(base_args):
+    """Pick a random effect subcommand and populate randomized parameters while respecting global flags."""
+    rng = random.Random(base_args.seed)
+    available_effects = ["math", "shape", "mandelbrot", "julia", "harmonic", "cells"]
+    chosen_effect = rng.choice(available_effects)
+
+    # Build randomized CLI tokens for the chosen effect while preserving user-passed global options
+    cli_tokens = [
+        chosen_effect,
+        "-w", str(base_args.width),
+        "-H", str(base_args.height),
+        "-f", str(base_args.fps),
+        "-d", str(base_args.duration),
+        "-o", str(base_args.output),
+    ]
+
+    if chosen_effect == "math":
+        freq1 = rng.randint(4, 18)
+        freq2 = rng.randint(4, 18)
+        freq3 = rng.randint(5, 22)
+        op1 = rng.choice(["sin", "cos"])
+        op2 = rng.choice(["sin", "cos"])
+        exprs = [
+            f"{op1}(x * {freq1} + t)",
+            f"{op2}(y * {freq2} - t)",
+            f"sin(r * {freq3} + theta * {rng.randint(1, 6)} - t)",
+        ]
+        rng.shuffle(exprs)
+        cli_tokens += ["--red", exprs[0], "--green", exprs[1], "--blue", exprs[2]]
+
+    elif chosen_effect == "shape":
+        cli_tokens += [
+            "--shape", rng.choice(SHAPE_CHOICES),
+            "--color", _random_hex_color(rng, 0.75, 1.0),
+            "--bg-color", _random_hex_color(rng, 0.08, 0.25),
+        ]
+
+    elif chosen_effect == "mandelbrot":
+        preset = rng.choice(list(MANDELBROT_PRESETS.keys()))
+        start_z = round(rng.uniform(0.8, 2.5), 2)
+        end_z = round(start_z * rng.uniform(8.0, 45.0), 2)
+        cli_tokens += [
+            "--preset", preset,
+            "--start-zoom", str(start_z),
+            "--end-zoom", str(end_z),
+            "--max-iter", str(rng.randint(70, 120)),
+            "--palette", rng.choice(["electric", "fire", "ocean", "grayscale"]),
+            "--color-cycle", str(round(rng.uniform(0.5, 2.0), 2)),
+        ]
+
+    elif chosen_effect == "julia":
+        # Either pick a known preset or generate a mathematically interesting complex constant near the main cardioid boundary
+        if rng.random() < 0.5:
+            preset = rng.choice(list(JULIA_PRESETS.keys()))
+            c_real, c_imag = JULIA_PRESETS[preset]
+        else:
+            ang = rng.uniform(0, 2 * math.pi)
+            c_real = round(0.7885 * math.cos(ang), 4)
+            c_imag = round(0.7885 * math.sin(ang), 4)
+        cli_tokens += [
+            "--c-real", str(c_real),
+            "--c-imag", str(c_imag),
+            "--orbit-radius", str(round(rng.uniform(0.02, 0.08), 3)),
+            "--start-zoom", "1.0",
+            "--end-zoom", str(round(rng.uniform(1.0, 3.0), 2)),
+            "--max-iter", str(rng.randint(70, 110)),
+            "--palette", rng.choice(["electric", "fire", "ocean", "grayscale"]),
+            "--color-cycle", str(round(rng.uniform(0.5, 2.0), 2)),
+        ]
+
+    elif chosen_effect == "harmonic":
+        mode = rng.choice(["lissajous", "hypotrochoid", "epitrochoid"])
+        cli_tokens += [
+            "--mode", mode,
+            "--freq-x", str(rng.randint(2, 7)),
+            "--freq-y", str(rng.randint(3, 8)),
+            "--outer-radius", "1.0",
+            "--inner-radius", str(round(rng.uniform(0.18, 0.45), 2)),
+            "--pen-offset", str(round(rng.uniform(0.45, 0.95), 2)),
+            "--cycles", str(rng.randint(5, 12)),
+            "--phase-speed", str(rng.choice([1.0, 2.0])),
+            "--trail-length", str(round(rng.choice([1.0, 1.0, 0.35, 0.55]), 2)),
+            "--line-width", str(rng.randint(2, 3)),
+            "--glow", str(round(rng.uniform(2.0, 4.5), 1)),
+            "--palette", rng.choice(["neon", "rainbow", "fire", "solid"]),
+            "--color", _random_hex_color(rng, 0.8, 1.0),
+            "--bg-color", _random_hex_color(rng, 0.04, 0.14),
+        ]
+        if rng.random() < 0.5:
+            cli_tokens.append("--rotate")
+
+    elif chosen_effect == "cells":
+        cli_tokens += [
+            "--initial-cells", str(rng.randint(1, 3)),
+            "--divisions", str(rng.randint(3, 5)),
+            "--max-cells", str(rng.choice([24, 32, 48])),
+            "--palette", rng.choice(["bio-neon", "microscope", "sunset", "pastel"]),
+            "--membrane-width", str(round(rng.uniform(1.0, 2.5), 1)),
+            "--drift", str(round(rng.uniform(0.8, 2.0), 2)),
+            "--bg-color", _random_hex_color(rng, 0.03, 0.12),
+            "--seed", str(rng.randint(1, 9999)),
+        ]
+        if rng.random() < 0.25:
+            cli_tokens.append("--no-nucleus")
+
+    print(f"Randomly selected command: {' '.join(cli_tokens)}")
+    return cli_tokens
+
+
 def build_parser():
-    # Shared global options inherited by every effect subcommand
+    # Shared global options inherited by every effect subcommand and top-level --random mode
     shared_parser = argparse.ArgumentParser(add_help=False)
     shared_parser.add_argument("-w", "--width", type=int, default=400, help="Output width in pixels (default: 400)")
     shared_parser.add_argument("-H", "--height", type=int, default=400, help="Output height in pixels (default: 400)")
@@ -592,9 +714,22 @@ def build_parser():
     fractal_parser.add_argument("--color-cycle", type=float, default=1.0, help="Number of color palette cycles over duration (default: 1.0)")
 
     main_parser = argparse.ArgumentParser(
-        description="Modular CLI tool for generating animated GIFs with multiple visual effects."
+        parents=[shared_parser],
+        description="Modular CLI tool for generating animated GIFs with multiple visual effects.",
     )
-    subparsers = main_parser.add_subparsers(dest="effect", required=True, help="Available visual effects")
+    main_parser.add_argument(
+        "-r", "--random",
+        action="store_true",
+        help="Randomly choose an effect and generate randomized parameters (no subcommand required)",
+    )
+    main_parser.add_argument(
+        "--seed",
+        type=int,
+        default=None,
+        help="Optional random seed when using --random for reproducible surprises",
+    )
+
+    subparsers = main_parser.add_subparsers(dest="effect", required=False, help="Available visual effects")
 
     # Subcommand 1: math
     math_parser = subparsers.add_parser("math", parents=[shared_parser], help="Generate pixel shaders from math formulas")
@@ -605,9 +740,8 @@ def build_parser():
     math_parser.set_defaults(func=run_math_effect)
 
     # Subcommand 2: shape
-    shape_choices = ["circle", "square", "triangle", "diamond", "pentagon", "hexagon", "star"]
     shape_parser = subparsers.add_parser("shape", parents=[shared_parser], help="Animate moving geometric shapes")
-    shape_parser.add_argument("--shape", choices=shape_choices, default="circle", help=f"Shape to draw: {', '.join(shape_choices)} (default: circle)")
+    shape_parser.add_argument("--shape", choices=SHAPE_CHOICES, default="circle", help=f"Shape to draw: {', '.join(SHAPE_CHOICES)} (default: circle)")
     shape_parser.add_argument("--color", type=str, default="#FF6464", help="Shape fill color (default: #FF6464)")
     shape_parser.add_argument("--bg-color", type=str, default="#191932", help="Background color (default: #191932)")
     shape_parser.set_defaults(func=run_shape_effect)
@@ -687,4 +821,12 @@ def build_parser():
 if __name__ == "__main__":
     parser = build_parser()
     args = parser.parse_args()
+
+    if args.random:
+        random_cli = generate_random_args(args)
+        args = parser.parse_args(random_cli)
+    elif not args.effect:
+        parser.print_help(sys.stderr)
+        sys.exit(2)
+
     args.func(args)
