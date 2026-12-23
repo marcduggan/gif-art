@@ -7,7 +7,6 @@ import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 
-# Built-in presets
 JULIA_PRESETS = {
     "spiral": (-0.7, 0.27015),
     "dragon": (-0.8, 0.156),
@@ -43,42 +42,86 @@ HARMONIC_PRESETS = {
 
 SHAPE_CHOICES = ["circle", "square", "triangle", "diamond", "pentagon", "hexagon", "star"]
 SHAPE_BG_CHOICES = [
-    "solid",
-    "gradient",
-    "starfield",
-    "grid",
-    "ripples",
-    "stripes",
-    "checkerboard",
-    "plasma",
-    "vortex",
-    "tunnel",
-    "sunburst",
-    "waves",
-    "polka",
-    "matrix",
-    "aurora",
-    "interference",
+    "solid", "gradient", "starfield", "grid", "ripples", "stripes", "checkerboard", "plasma",
+    "vortex", "tunnel", "sunburst", "waves", "polka", "matrix", "aurora", "interference",
 ]
 
 
-def save_gif(frames, output_filename, fps):
-    """Save a list of PIL Images as a looping animated GIF."""
+def post_process_frames(frames, args):
+    """Apply global post-processing effects (trail, mirror, retro, ping-pong) to any frame sequence."""
+    if not frames:
+        return frames
+
+    processed = frames
+
+    # 1. Phosphor / motion-blur trail persistence
+    if args.trail > 0:
+        decay = float(np.clip(args.trail, 0.05, 0.92))
+        keep = 1.0 - decay
+        blended = []
+        acc = np.asarray(processed[0], dtype=np.float32)
+        for img in processed:
+            cur = np.asarray(img, dtype=np.float32)
+            acc = cur * keep + acc * decay
+            blended.append(Image.fromarray(np.clip(acc, 0, 255).astype(np.uint8), mode="RGB"))
+        processed = blended
+
+    # 2. Kaleidoscope mirroring
+    if args.mirror != "none":
+        mirrored = []
+        for img in processed:
+            arr = np.asarray(img)
+            h, w, _ = arr.shape
+            out = arr.copy()
+            if args.mirror in ("horizontal", "quad"):
+                half_w = w // 2
+                left = out[:, :half_w]
+                out[:, w - half_w:] = left[:, ::-1]
+            if args.mirror in ("vertical", "quad"):
+                half_h = h // 2
+                top = out[:half_h, :]
+                out[h - half_h:, :] = top[::-1, :]
+            mirrored.append(Image.fromarray(out, mode="RGB"))
+        processed = mirrored
+
+    # 3. Retro 8-bit pixelation + palette quantization
+    if args.retro > 1:
+        pixelated = []
+        factor = max(2, int(args.retro))
+        for img in processed:
+            w, h = img.size
+            small_w = max(8, w // factor)
+            small_h = max(8, h // factor)
+            low = img.resize((small_w, small_h), resample=Image.Resampling.BILINEAR)
+            quant = low.quantize(colors=16, method=Image.Quantize.MEDIANCUT).convert("RGB")
+            up = quant.resize((w, h), resample=Image.Resampling.NEAREST)
+            pixelated.append(up)
+        processed = pixelated
+
+    # 4. Seamless reverse loop (ping-pong)
+    if args.ping_pong and len(processed) > 2:
+        processed = processed + processed[-2:0:-1]
+
+    return processed
+
+
+def save_gif(frames, args):
+    """Post-process and save a list of PIL Images as a looping animated GIF."""
     if not frames:
         raise ValueError("No frames generated to save.")
-    frame_delay_ms = max(1, int(1000 / fps))
-    frames[0].save(
-        output_filename,
+    final_frames = post_process_frames(frames, args)
+    frame_delay_ms = max(1, int(1000 / args.fps))
+    final_frames[0].save(
+        args.output,
         save_all=True,
-        append_images=frames[1:],
+        append_images=final_frames[1:],
         duration=frame_delay_ms,
         loop=0,
     )
-    print(f"Saved '{output_filename}' ({frames[0].width}x{frames[0].height}, {len(frames)} frames @ {fps} FPS)")
+    print(f"Saved '{args.output}' ({final_frames[0].width}x{final_frames[0].height}, {len(final_frames)} frames @ {args.fps} FPS)")
 
 
 def _parse_hex_color(hex_str):
-    """Convert '#RRGGBB' hex string into an (R, G, B) integer tuple."""
     clean = hex_str.lstrip("#")
     if len(clean) == 3:
         clean = "".join(ch * 2 for ch in clean)
@@ -86,7 +129,6 @@ def _parse_hex_color(hex_str):
 
 
 def run_math_effect(args):
-    """Generate pixel-shader animations driven by mathematical formulas."""
     num_frames = max(1, int(args.fps * args.duration))
     frames = []
 
@@ -108,17 +150,9 @@ def run_math_effect(args):
     theta = np.arctan2(y, x)
 
     safe_env = {
-        "x": x,
-        "y": y,
-        "r": r,
-        "theta": theta,
-        "sin": np.sin,
-        "cos": np.cos,
-        "tan": np.tan,
-        "sqrt": np.sqrt,
-        "abs": np.abs,
-        "exp": np.exp,
-        "pi": np.pi,
+        "x": x, "y": y, "r": r, "theta": theta,
+        "sin": np.sin, "cos": np.cos, "tan": np.tan,
+        "sqrt": np.sqrt, "abs": np.abs, "exp": np.exp, "pi": np.pi,
     }
 
     def to_uint8(arr):
@@ -133,29 +167,27 @@ def run_math_effect(args):
         rgb_array = np.stack([to_uint8(red), to_uint8(green), to_uint8(blue)], axis=-1)
         frames.append(Image.fromarray(rgb_array, mode="RGB"))
 
-    save_gif(frames, args.output, args.fps)
+    save_gif(frames, args)
 
 
 def _regular_polygon_points(cx, cy, radius, sides, rotation_deg=-90):
-    points = []
-    for s in range(sides):
-        angle = math.radians(rotation_deg + (360 / sides) * s)
-        points.append((cx + radius * math.cos(angle), cy + radius * math.sin(angle)))
-    return points
+    return [
+        (cx + radius * math.cos(math.radians(rotation_deg + (360 / sides) * s)),
+         cy + radius * math.sin(math.radians(rotation_deg + (360 / sides) * s)))
+        for s in range(sides)
+    ]
 
 
 def _star_points(cx, cy, outer_radius, inner_radius, points_count=5, rotation_deg=-90):
-    vertices = []
     total_vertices = points_count * 2
-    for v in range(total_vertices):
-        angle = math.radians(rotation_deg + (360 / total_vertices) * v)
-        r = outer_radius if v % 2 == 0 else inner_radius
-        vertices.append((cx + r * math.cos(angle), cy + r * math.sin(angle)))
-    return vertices
+    return [
+        (cx + (outer_radius if v % 2 == 0 else inner_radius) * math.cos(math.radians(rotation_deg + (360 / total_vertices) * v)),
+         cy + (outer_radius if v % 2 == 0 else inner_radius) * math.sin(math.radians(rotation_deg + (360 / total_vertices) * v)))
+        for v in range(total_vertices)
+    ]
 
 
 def _render_shape_background(width, height, progress, bg_effect, bg_rgb, bg_rgb2, star_coords):
-    """Render fast vectorized animated backgrounds for the shape subcommand."""
     if bg_effect == "solid":
         return Image.new("RGB", (width, height), color=tuple(bg_rgb.astype(int)))
 
@@ -183,8 +215,7 @@ def _render_shape_background(width, height, progress, bg_effect, bg_rgb, bg_rgb2
         scroll_x = (gx + progress * 0.5) * 8.0 * np.pi
         scroll_y = (gy + progress * 0.5) * 8.0 * np.pi
         line_mask = (np.abs(np.sin(scroll_x)) > 0.94) | (np.abs(np.sin(scroll_y)) > 0.94)
-        arr = np.where(line_mask[:, :, None], bg_rgb2, bg_rgb)
-        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+        return Image.fromarray(np.where(line_mask[:, :, None], bg_rgb2, bg_rgb).astype(np.uint8), mode="RGB")
 
     if bg_effect == "ripples":
         r = np.sqrt(gx**2 + gy**2)
@@ -194,15 +225,13 @@ def _render_shape_background(width, height, progress, bg_effect, bg_rgb, bg_rgb2
 
     if bg_effect == "stripes":
         band = np.sin((gx + gy) * 10.0 * np.pi - phase * 2.0) > 0
-        arr = np.where(band[:, :, None], bg_rgb2, bg_rgb)
-        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+        return Image.fromarray(np.where(band[:, :, None], bg_rgb2, bg_rgb).astype(np.uint8), mode="RGB")
 
     if bg_effect == "checkerboard":
         cx = np.floor((gx + progress * 0.5) * 5.0)
         cy = np.floor((gy + progress * 0.5) * 5.0)
         checker = ((cx + cy) % 2) == 0
-        arr = np.where(checker[:, :, None], bg_rgb2, bg_rgb)
-        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+        return Image.fromarray(np.where(checker[:, :, None], bg_rgb2, bg_rgb).astype(np.uint8), mode="RGB")
 
     if bg_effect == "vortex":
         r = np.sqrt(gx**2 + gy**2)
@@ -217,31 +246,23 @@ def _render_shape_background(width, height, progress, bg_effect, bg_rgb, bg_rgb2
         inv_r = (1.2 / r) + progress * 4.0
         wall = ((np.floor(inv_r) + np.floor((theta / np.pi) * 6.0)) % 2) == 0
         depth_fade = np.clip(r * 1.15, 0.15, 1.0)[:, :, None]
-        base = np.where(wall[:, :, None], bg_rgb2, bg_rgb)
-        arr = base * depth_fade
+        arr = np.where(wall[:, :, None], bg_rgb2, bg_rgb) * depth_fade
         return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
 
     if bg_effect == "sunburst":
-        theta = np.arctan2(gy, gx)
-        rays = np.sin(theta * 12.0 + phase) > 0
-        arr = np.where(rays[:, :, None], bg_rgb2, bg_rgb)
-        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+        rays = np.sin(np.arctan2(gy, gx) * 12.0 + phase) > 0
+        return Image.fromarray(np.where(rays[:, :, None], bg_rgb2, bg_rgb).astype(np.uint8), mode="RGB")
 
     if bg_effect == "waves":
         wave_y = 0.25 * np.sin(gx * 5.0 + phase * 2.0) + 0.12 * np.cos(gx * 11.0 - phase)
-        dist = np.abs(((gy - wave_y + 1.0) % 0.4) - 0.2)
-        band = dist < 0.06
-        arr = np.where(band[:, :, None], bg_rgb2, bg_rgb)
-        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+        band = np.abs(((gy - wave_y + 1.0) % 0.4) - 0.2) < 0.06
+        return Image.fromarray(np.where(band[:, :, None], bg_rgb2, bg_rgb).astype(np.uint8), mode="RGB")
 
     if bg_effect == "polka":
         cell_x = ((gx + progress * 0.4) * 4.0) % 1.0 - 0.5
         cell_y = ((gy - progress * 0.4) * 4.0) % 1.0 - 0.5
-        dot_r = np.sqrt(cell_x**2 + cell_y**2)
-        pulse = 0.26 + 0.08 * math.sin(phase)
-        dot_mask = dot_r < pulse
-        arr = np.where(dot_mask[:, :, None], bg_rgb2, bg_rgb)
-        return Image.fromarray(arr.astype(np.uint8), mode="RGB")
+        dot_mask = np.sqrt(cell_x**2 + cell_y**2) < (0.26 + 0.08 * math.sin(phase))
+        return Image.fromarray(np.where(dot_mask[:, :, None], bg_rgb2, bg_rgb).astype(np.uint8), mode="RGB")
 
     if bg_effect == "matrix":
         col_id = np.floor((gx + 1.0) * 18.0)
@@ -267,19 +288,13 @@ def _render_shape_background(width, height, progress, bg_effect, bg_rgb, bg_rgb2
         arr = bg_rgb * (1.0 - mix[:, :, None]) + bg_rgb2 * mix[:, :, None]
         return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
 
-    # plasma
-    v = (
-        np.sin(gx * 5.0 + phase)
-        + np.sin(gy * 5.0 - phase)
-        + np.sin((gx + gy) * 4.0 + phase)
-    ) / 3.0
+    v = (np.sin(gx * 5.0 + phase) + np.sin(gy * 5.0 - phase) + np.sin((gx + gy) * 4.0 + phase)) / 3.0
     mix = 0.5 + 0.5 * v
     arr = bg_rgb * (1.0 - mix[:, :, None]) + bg_rgb2 * mix[:, :, None]
     return Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB")
 
 
 def run_shape_effect(args):
-    """Generate moving geometric shapes over customizable animated backgrounds."""
     num_frames = max(1, int(args.fps * args.duration))
     frames = []
     radius = max(8, min(args.width, args.height) // 8)
@@ -321,7 +336,7 @@ def run_shape_effect(args):
 
         frames.append(img)
 
-    save_gif(frames, args.output, args.fps)
+    save_gif(frames, args)
 
 
 def _colorize_fractal(escape_count, max_iter, palette, phase):
@@ -369,7 +384,6 @@ def _compute_escape_grid(z_init, c_grid, max_iter):
 
 
 def run_mandelbrot_effect(args):
-    """Generate animated Mandelbrot set zooms and color-cycling fractals."""
     num_frames = max(1, int(args.fps * args.duration))
     frames = []
     aspect = args.width / args.height
@@ -394,11 +408,10 @@ def run_mandelbrot_effect(args):
         rgb_array = _colorize_fractal(escape_count, args.max_iter, args.palette, phase)
         frames.append(Image.fromarray(rgb_array, mode="RGB"))
 
-    save_gif(frames, args.output, args.fps)
+    save_gif(frames, args)
 
 
 def run_julia_effect(args):
-    """Generate animated Julia set fractals with morphing c-constants and zoom."""
     num_frames = max(1, int(args.fps * args.duration))
     frames = []
     aspect = args.width / args.height
@@ -429,7 +442,7 @@ def run_julia_effect(args):
         rgb_array = _colorize_fractal(escape_count, args.max_iter, args.palette, phase)
         frames.append(Image.fromarray(rgb_array, mode="RGB"))
 
-    save_gif(frames, args.output, args.fps)
+    save_gif(frames, args)
 
 
 def _harmonic_segment_color(idx, total_segments, frame_progress, palette, base_rgb):
@@ -456,7 +469,6 @@ def _harmonic_segment_color(idx, total_segments, frame_progress, palette, base_r
 
 
 def run_harmonic_effect(args):
-    """Generate animated Lissajous harmonic curves and Spirograph loops."""
     num_frames = max(1, int(args.fps * args.duration))
     frames = []
 
@@ -552,7 +564,7 @@ def run_harmonic_effect(args):
 
         frames.append(Image.fromarray(combined, mode="RGB"))
 
-    save_gif(frames, args.output, args.fps)
+    save_gif(frames, args)
 
 
 def _generation_rgb(gen_idx, palette, phase_offset=0.0):
@@ -572,7 +584,6 @@ def _generation_rgb(gen_idx, palette, phase_offset=0.0):
 
 
 def run_cells_effect(args):
-    """Simulate biological cell growth, mitosis division, and generation color shifts."""
     num_frames = max(1, int(args.fps * args.duration))
     frames = []
     rng = np.random.default_rng(args.seed)
@@ -697,7 +708,7 @@ def run_cells_effect(args):
         final_rgb = (cell_rgb * colony_alpha + bg_rgb * (1.0 - colony_alpha)).astype(np.uint8)
         frames.append(Image.fromarray(final_rgb, mode="RGB"))
 
-    save_gif(frames, args.output, args.fps)
+    save_gif(frames, args)
 
 
 def _random_hex_color(rng, min_val=0.3, max_val=1.0):
@@ -709,10 +720,15 @@ def _random_hex_color(rng, min_val=0.3, max_val=1.0):
 
 
 def generate_random_args(base_args):
-    """Pick a random effect subcommand and randomized parameters while respecting global flags."""
     rng = random.Random(base_args.seed)
     available_effects = ["math", "shape", "mandelbrot", "julia", "harmonic", "cells"]
     chosen_effect = rng.choice(available_effects)
+
+    # Preserve user-supplied global & post-processing options, or randomize post-processing if untouched
+    mirror_val = base_args.mirror if base_args.mirror != "none" else rng.choice(["none", "none", "horizontal", "quad"])
+    trail_val = base_args.trail if base_args.trail > 0 else rng.choice([0.0, 0.0, 0.35, 0.55])
+    retro_val = base_args.retro if base_args.retro > 1 else rng.choice([1, 1, 1, 4, 6])
+    ping_pong_val = base_args.ping_pong or (rng.random() < 0.35)
 
     cli_tokens = [
         chosen_effect,
@@ -721,7 +737,12 @@ def generate_random_args(base_args):
         "-f", str(base_args.fps),
         "-d", str(base_args.duration),
         "-o", str(base_args.output),
+        "--mirror", mirror_val,
+        "--trail", str(trail_val),
+        "--retro", str(retro_val),
     ]
+    if ping_pong_val:
+        cli_tokens.append("--ping-pong")
 
     if chosen_effect == "math":
         freq1, freq2, freq3 = rng.randint(4, 16), rng.randint(4, 16), rng.randint(5, 20)
@@ -820,6 +841,12 @@ def build_parser():
     shared_parser.add_argument("-d", "--duration", type=float, default=2.0, help="Total duration in seconds (default: 2.0)")
     shared_parser.add_argument("-o", "--output", type=str, default="output.gif", help="Output filename (default: output.gif)")
 
+    # Global post-processing flags available across all effects
+    shared_parser.add_argument("--mirror", choices=["none", "horizontal", "vertical", "quad"], default="none", help="Kaleidoscope symmetry mode (default: none)")
+    shared_parser.add_argument("--ping-pong", action="store_true", help="Append reversed frames for a seamless forward-backward loop")
+    shared_parser.add_argument("--trail", type=float, default=0.0, help="Phosphor persistence decay between frames (0.0 to 0.9, default: 0.0)")
+    shared_parser.add_argument("--retro", type=int, default=1, help="8-bit pixelation block size & 16-color quantization; 1 disables (default: 1)")
+
     fractal_parser = argparse.ArgumentParser(add_help=False)
     fractal_parser.add_argument("--start-zoom", type=float, default=1.0, help="Starting magnification level (default: 1.0)")
     fractal_parser.add_argument("--end-zoom", type=float, default=1.0, help="Ending magnification level (default: 1.0)")
@@ -829,7 +856,7 @@ def build_parser():
 
     main_parser = argparse.ArgumentParser(
         parents=[shared_parser],
-        description="Modular CLI tool for generating animated GIFs with multiple visual effects.",
+        description="Modular CLI tool for generating animated GIFs with multiple visual effects and global post-processing.",
     )
     main_parser.add_argument(
         "-r", "--random",
@@ -845,7 +872,6 @@ def build_parser():
 
     subparsers = main_parser.add_subparsers(dest="effect", required=False, help="Available visual effects")
 
-    # Subcommand 1: math
     math_parser = subparsers.add_parser("math", parents=[shared_parser], help="Generate pixel shaders from math formulas")
     math_parser.add_argument("--preset", choices=list(MATH_PRESETS.keys()), default=None, help="Named formula preset")
     math_parser.add_argument("--red", type=str, default=None, help="Formula for Red channel (overrides preset)")
@@ -853,7 +879,6 @@ def build_parser():
     math_parser.add_argument("--blue", type=str, default=None, help="Formula for Blue channel (overrides preset)")
     math_parser.set_defaults(func=run_math_effect)
 
-    # Subcommand 2: shape
     shape_parser = subparsers.add_parser("shape", parents=[shared_parser], help="Animate geometric shapes over varied backgrounds")
     shape_parser.add_argument("--shape", choices=SHAPE_CHOICES, default="circle", help=f"Shape to draw: {', '.join(SHAPE_CHOICES)} (default: circle)")
     shape_parser.add_argument("--color", type=str, default="#FF6464", help="Shape fill color (default: #FF6464)")
@@ -862,14 +887,12 @@ def build_parser():
     shape_parser.add_argument("--bg-color2", type=str, default="#3B4278", help="Secondary accent color for patterned/animated backgrounds (default: #3B4278)")
     shape_parser.set_defaults(func=run_shape_effect)
 
-    # Subcommand 3: mandelbrot
     mandel_parser = subparsers.add_parser("mandelbrot", parents=[shared_parser, fractal_parser], help="Generate animated Mandelbrot set zooms")
     mandel_parser.add_argument("--preset", choices=list(MANDELBROT_PRESETS.keys()), default="seahorse", help="Named Mandelbrot zoom target (default: seahorse)")
     mandel_parser.add_argument("--center-x", type=float, default=None, help="Custom real zoom center (overrides preset)")
     mandel_parser.add_argument("--center-y", type=float, default=None, help="Custom imaginary zoom center (overrides preset)")
     mandel_parser.set_defaults(func=run_mandelbrot_effect)
 
-    # Subcommand 4: julia
     julia_parser = subparsers.add_parser("julia", parents=[shared_parser, fractal_parser], help="Generate animated Julia set fractals")
     julia_parser.add_argument("--preset", choices=list(JULIA_PRESETS.keys()), default="spiral", help="Named Julia constant preset (default: spiral)")
     julia_parser.add_argument("--c-real", type=float, default=None, help="Custom real part of c (overrides preset)")
@@ -879,7 +902,6 @@ def build_parser():
     julia_parser.add_argument("--center-y", type=float, default=0.0, help="Vertical view center (default: 0.0)")
     julia_parser.set_defaults(func=run_julia_effect)
 
-    # Subcommand 5: harmonic
     harmonic_parser = subparsers.add_parser("harmonic", parents=[shared_parser], help="Generate animated Lissajous curves and Spirographs")
     harmonic_parser.add_argument("--preset", choices=list(HARMONIC_PRESETS.keys()), default="spiro-flower", help="Named curve preset (default: spiro-flower)")
     harmonic_parser.add_argument("--mode", choices=["lissajous", "hypotrochoid", "epitrochoid"], default=None, help="Curve type")
@@ -900,7 +922,6 @@ def build_parser():
     harmonic_parser.add_argument("--samples", type=int, default=900, help="Number of line segments sampled per frame (default: 900)")
     harmonic_parser.set_defaults(func=run_harmonic_effect)
 
-    # Subcommand 6: cells
     cells_parser = subparsers.add_parser("cells", parents=[shared_parser], help="Simulate biological cells dividing via mitosis")
     cells_parser.add_argument("--initial-cells", type=int, default=1, help="Starting parent cells at frame 0 (default: 1)")
     cells_parser.add_argument("--divisions", type=int, default=4, help="Target waves of cell division over the duration (default: 4)")
