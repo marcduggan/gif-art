@@ -1,4 +1,5 @@
 import argparse
+import colorsys
 import math
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
@@ -325,7 +326,6 @@ def run_harmonic_effect(args):
     base_rgb = _parse_hex_color(args.color)
     bg_rgb = _parse_hex_color(args.bg_color)
 
-    # Compute normalization scale so curves fit neatly inside the canvas with padding
     margin = 0.86
     half_w = (args.width / 2.0) * margin
     half_h = (args.height / 2.0) * margin
@@ -336,10 +336,9 @@ def run_harmonic_effect(args):
         max_extent = max(1e-6, abs(R - r) + abs(d))
     elif mode == "epitrochoid":
         max_extent = max(1e-6, abs(R + r) + abs(d))
-    else:  # lissajous
+    else:
         max_extent = 1.0
 
-    # Sample parameter theta across the full closed curve
     samples = max(400, args.samples)
     theta = np.linspace(0, 2 * np.pi * cycles, samples)
 
@@ -357,7 +356,7 @@ def run_harmonic_effect(args):
             y_raw = diff * np.sin(theta) - d * np.sin(ratio * theta + phase_shift)
             x_norm = x_raw / max_extent
             y_norm = y_raw / max_extent
-        else:  # epitrochoid
+        else:
             total = R + r
             ratio = total / max(1e-6, r)
             x_raw = total * np.cos(theta) - d * np.cos(ratio * theta + phase_shift)
@@ -365,7 +364,6 @@ def run_harmonic_effect(args):
             x_norm = x_raw / max_extent
             y_norm = y_raw / max_extent
 
-        # Apply optional global rotation over the animation
         if args.rotate:
             rot = progress * 2 * np.pi
             cos_r, sin_r = math.cos(rot), math.sin(rot)
@@ -376,7 +374,6 @@ def run_harmonic_effect(args):
         px = cx0 + x_norm * half_w
         py = cy0 + y_norm * half_h
 
-        # Slice visible trail window if trail_length < 1.0
         trail_count = max(2, int(samples * np.clip(args.trail_length, 0.05, 1.0)))
         if args.trail_length < 1.0:
             head = int(progress * samples)
@@ -404,7 +401,6 @@ def run_harmonic_effect(args):
 
         if args.glow > 0:
             glow_layer = stroke_layer.filter(ImageFilter.GaussianBlur(radius=args.glow))
-            # Screen/additive blend for neon oscilloscope glow
             arr_bg = np.asarray(canvas, dtype=np.uint16)
             arr_stroke = np.asarray(stroke_layer, dtype=np.uint16)
             arr_glow = np.asarray(glow_layer, dtype=np.uint16)
@@ -417,6 +413,163 @@ def run_harmonic_effect(args):
             canvas = Image.fromarray(combined, mode="RGB")
 
         frames.append(canvas)
+
+    save_gif(frames, args.output, args.fps)
+
+
+def _generation_rgb(gen_idx, palette, phase_offset=0.0):
+    """Return an (R, G, B) tuple in [0, 255] that shifts smoothly per cell generation."""
+    if palette == "bio-neon":
+        hue = (0.48 + gen_idx * 0.13 + phase_offset) % 1.0
+        r, g, b = colorsys.hsv_to_rgb(hue, 0.85, 0.95)
+    elif palette == "microscope":
+        hue = (0.55 + gen_idx * 0.16 + phase_offset) % 1.0
+        r, g, b = colorsys.hsv_to_rgb(hue, 0.68, 0.92)
+    elif palette == "sunset":
+        hue = (0.03 + gen_idx * 0.11 + phase_offset) % 1.0
+        r, g, b = colorsys.hsv_to_rgb(hue, 0.82, 0.96)
+    else:  # pastel
+        hue = (0.35 + gen_idx * 0.15 + phase_offset) % 1.0
+        r, g, b = colorsys.hsv_to_rgb(hue, 0.48, 0.96)
+    return np.array([r * 255.0, g * 255.0, b * 255.0], dtype=np.float32)
+
+
+def run_cells_effect(args):
+    """Simulate biological cell growth, mitosis division, soft-body repulsion, and color shifts."""
+    num_frames = max(1, int(args.fps * args.duration))
+    frames = []
+    rng = np.random.default_rng(args.seed)
+
+    gx, gy = np.meshgrid(
+        np.arange(args.width, dtype=np.float32),
+        np.arange(args.height, dtype=np.float32),
+    )
+
+    min_dim = float(min(args.width, args.height))
+    base_radius = min_dim * 0.17
+
+    init_count = max(1, min(args.initial_cells, args.max_cells))
+    positions = np.zeros((init_count, 2), dtype=np.float32)
+    velocities = np.zeros((init_count, 2), dtype=np.float32)
+    generations = np.zeros(init_count, dtype=np.int32)
+    maturity = rng.uniform(0.15, 0.45, size=init_count).astype(np.float32)
+    radii = np.full(init_count, base_radius, dtype=np.float32)
+
+    cx0, cy0 = args.width * 0.5, args.height * 0.5
+    if init_count == 1:
+        positions[0] = [cx0, cy0]
+    else:
+        for idx in range(init_count):
+            ang = (2.0 * math.pi * idx) / init_count
+            spread = base_radius * 0.85
+            positions[idx] = [cx0 + math.cos(ang) * spread, cy0 + math.sin(ang) * spread]
+
+    divisions = max(1, args.divisions)
+    growth_per_frame = (divisions + 0.35) / max(1, num_frames)
+
+    bg_rgb = np.array(_parse_hex_color(args.bg_color), dtype=np.float32)
+
+    for frame_idx in range(num_frames):
+        maturity += growth_per_frame * rng.uniform(0.85, 1.15, size=len(positions)).astype(np.float32)
+
+        new_positions = []
+        new_velocities = []
+        new_generations = []
+        new_maturity = []
+        new_radii = []
+
+        for idx in range(len(positions)):
+            gen = generations[idx]
+            target_r = max(min_dim * 0.032, base_radius / (1.32 ** gen))
+
+            if maturity[idx] >= 1.0 and (len(positions) + len(new_positions) + 1) <= args.max_cells:
+                split_angle = rng.uniform(0, 2.0 * math.pi)
+                nx, ny = math.cos(split_angle), math.sin(split_angle)
+                daughter_gen = gen + 1
+                daughter_target_r = max(min_dim * 0.032, base_radius / (1.32 ** daughter_gen))
+                offset = daughter_target_r * 0.42
+                kick = args.drift * 1.4
+
+                for sign in (-1.0, 1.0):
+                    new_positions.append(positions[idx] + np.array([nx * offset * sign, ny * offset * sign], dtype=np.float32))
+                    new_velocities.append(velocities[idx] * 0.4 + np.array([nx * kick * sign, ny * kick * sign], dtype=np.float32))
+                    new_generations.append(daughter_gen)
+                    new_maturity.append(float(rng.uniform(0.0, 0.18)))
+                    new_radii.append(daughter_target_r * 0.62)
+            else:
+                grown_r = radii[idx] + (target_r - radii[idx]) * 0.25
+                new_positions.append(positions[idx])
+                new_velocities.append(velocities[idx])
+                new_generations.append(gen)
+                new_maturity.append(min(maturity[idx], 0.99))
+                new_radii.append(grown_r)
+
+        positions = np.array(new_positions, dtype=np.float32)
+        velocities = np.array(new_velocities, dtype=np.float32)
+        generations = np.array(new_generations, dtype=np.int32)
+        maturity = np.array(new_maturity, dtype=np.float32)
+        radii = np.array(new_radii, dtype=np.float32)
+
+        n_cells = len(positions)
+        if n_cells > 1:
+            diff = positions[:, np.newaxis, :] - positions[np.newaxis, :, :]
+            dist = np.linalg.norm(diff, axis=-1) + 1e-5
+            desired = (radii[:, np.newaxis] + radii[np.newaxis, :]) * 0.92
+            overlap = np.maximum(0.0, desired - dist)
+            np.fill_diagonal(overlap, 0.0)
+            force_dir = diff / dist[:, :, np.newaxis]
+            repulsion = np.sum(force_dir * (overlap[:, :, np.newaxis] * 0.18), axis=1)
+            velocities += repulsion
+
+        to_center = np.array([cx0, cy0], dtype=np.float32) - positions
+        velocities += to_center * 0.008
+        velocities += rng.normal(0.0, args.drift * 0.25, size=velocities.shape).astype(np.float32)
+        velocities *= 0.84
+        positions += velocities
+
+        pad = radii[:, np.newaxis] * 0.7
+        positions[:, 0] = np.clip(positions[:, 0], pad[:, 0], args.width - pad[:, 0])
+        positions[:, 1] = np.clip(positions[:, 1], pad[:, 0], args.height - pad[:, 0])
+
+        dx = gx[np.newaxis, :, :] - positions[:, 0, np.newaxis, np.newaxis]
+        dy = gy[np.newaxis, :, :] - positions[:, 1, np.newaxis, np.newaxis]
+        pixel_dist = np.sqrt(dx * dx + dy * dy)
+        norm_dist = pixel_dist / radii[:, np.newaxis, np.newaxis]
+
+        nearest_idx = np.argmin(norm_dist, axis=0)
+        nearest_dist = np.min(norm_dist, axis=0)
+
+        if n_cells > 1:
+            part = np.partition(norm_dist, 1, axis=0)
+            second_dist = part[1]
+            wall_gap = second_dist - nearest_dist
+        else:
+            wall_gap = np.full_like(nearest_dist, 10.0)
+
+        cell_colors = np.stack(
+            [_generation_rgb(int(g), args.palette) for g in generations], axis=0
+        )
+        pixel_base_rgb = cell_colors[nearest_idx]
+
+        cyto_shade = np.clip(1.08 - 0.38 * (nearest_dist ** 1.6), 0.45, 1.15)[:, :, np.newaxis]
+        cell_rgb = np.clip(pixel_base_rgb * cyto_shade, 0, 255)
+
+        mem_thresh = max(0.01, args.membrane_width * 0.06)
+        membrane_factor = np.clip(wall_gap / mem_thresh, 0.0, 1.0)[:, :, np.newaxis]
+        cell_rgb = cell_rgb * (0.38 + 0.62 * membrane_factor)
+
+        if args.nucleus:
+            nuc_radius = 0.28 + 0.08 * maturity[nearest_idx]
+            nuc_mask = np.clip(1.0 - (nearest_dist / nuc_radius) ** 2.2, 0.0, 1.0)[:, :, np.newaxis]
+            bright_core = np.clip(pixel_base_rgb * 0.55 + 145.0, 0, 255)
+            cell_rgb = cell_rgb * (1.0 - 0.72 * nuc_mask) + bright_core * (0.72 * nuc_mask)
+
+        colony_alpha = np.clip((1.04 - nearest_dist) / 0.10, 0.0, 1.0)[:, :, np.newaxis]
+        outer_rim = np.clip(1.0 - np.abs(nearest_dist - 0.96) / 0.06, 0.0, 1.0)[:, :, np.newaxis]
+        cell_rgb = np.clip(cell_rgb + pixel_base_rgb * 0.25 * outer_rim, 0, 255)
+
+        final_rgb = (cell_rgb * colony_alpha + bg_rgb * (1.0 - colony_alpha)).astype(np.uint8)
+        frames.append(Image.fromarray(final_rgb, mode="RGB"))
 
     save_gif(frames, args.output, args.fps)
 
@@ -512,6 +665,21 @@ def build_parser():
     harmonic_parser.add_argument("--rotate", action="store_true", help="Rotate the entire curve 360 degrees over the duration")
     harmonic_parser.add_argument("--samples", type=int, default=900, help="Number of line segments sampled per frame (default: 900)")
     harmonic_parser.set_defaults(func=run_harmonic_effect)
+
+    # Subcommand 6: cells (Biological Mitosis & Cell Division)
+    cells_parser = subparsers.add_parser(
+        "cells", parents=[shared_parser], help="Simulate biological cells dividing via mitosis and shifting color"
+    )
+    cells_parser.add_argument("--initial-cells", type=int, default=1, help="Starting parent cells at frame 0 (default: 1)")
+    cells_parser.add_argument("--divisions", type=int, default=4, help="Target waves of cell division over the duration (default: 4)")
+    cells_parser.add_argument("--max-cells", type=int, default=32, help="Maximum total cells allowed (default: 32)")
+    cells_parser.add_argument("--palette", choices=["bio-neon", "microscope", "sunset", "pastel"], default="bio-neon", help="Generation color shift palette (default: bio-neon)")
+    cells_parser.add_argument("--membrane-width", type=float, default=1.5, help="Thickness of intercellular walls between pressed cells (default: 1.5)")
+    cells_parser.add_argument("--no-nucleus", action="store_false", dest="nucleus", help="Hide glowing inner cell nuclei")
+    cells_parser.add_argument("--drift", type=float, default=1.2, help="Organic swimming and division push speed (default: 1.2)")
+    cells_parser.add_argument("--bg-color", type=str, default="#070B14", help="Petri dish fluid background color (default: #070B14)")
+    cells_parser.add_argument("--seed", type=int, default=42, help="Random seed for reproducible cell split angles (default: 42)")
+    cells_parser.set_defaults(func=run_cells_effect, nucleus=True)
 
     return main_parser
 
